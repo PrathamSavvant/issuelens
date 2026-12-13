@@ -1,0 +1,99 @@
+.custom-launch {
+  display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%;
+  margin: 12px 0 16px; padding: 9px 12px; font-size: 13px; font-weight: 600;
+  border: 1px solid #554539; border-radius: 7px; background: #292622; color: var(--ginger);
+}
+.custom-launch:hover, .custom-launch[aria-pressed=true] { background: #382c24; border-color: var(--ginger); }
+.case-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.entry-header .case-detail { max-width: min(73%, 680px); }
+.entry-header .graph-art { width: 30%; opacity: .6; }
+.report-form { margin-top: 22px; font-size: 13px; }
+.report-form label { display: block; margin-top: 15px; font-weight: 600; }
+.report-form small { color: var(--muted); float: right; font: 11px/1.8 var(--mono); }
+.report-form input:not([type=checkbox]), .report-form textarea, .ask-row textarea {
+  display: block; width: 100%; margin-top: 6px; padding: 11px 12px; resize: vertical;
+  background: #181a1a; border: 1px solid #454942; border-radius: 7px; color: var(--text);
+  font: 400 14px/1.6 'Segoe UI', system-ui, sans-serif;
+}
+textarea:focus-visible { outline: 2px solid var(--ginger); outline-offset: 2px; }
+.report-form textarea { min-height: 100px; }
+.report-form .live-choice { display: flex; gap: 7px; align-items: center; }
+.live-choice input { accent-color: var(--ginger); margin: 0; }
+.pasted-text { white-space: pre-wrap; max-height: 280px; overflow: auto; }
+.status.complete { color: var(--green); }
+.result-nav { display: flex; gap: 18px; margin: 18px 0; border-bottom: 1px solid var(--line); }
+.result-nav button {
+  display: flex; align-items: center; justify-content: center; gap: 7px; padding: 11px 5px;
+  background: transparent; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  color: var(--muted); font-size: 13px; font-weight: 600;
+}
+.result-nav button:hover { color: var(--text); }
+.result-nav button[aria-pressed=true] { color: var(--ginger); border-bottom-color: var(--ginger); }
+.result-nav + div .inspection-grid { margin-top: 0; }
+.evidence-map { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
+.node-tree {
+  padding: 20px; border-right: 1px solid var(--line); border-radius: 10px 0 0 10px;
+  background: radial-gradient(#323536 .8px, transparent .9px) 0 0 / 14px 14px, #181a1b;
+}
+.node-tree p, .chat-note { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.node-tree > ul { margin: 14px 0 0; }
+.node-tree ul { list-style: none; padding: 0; }
+.node-tree ul ul { margin: 0; padding-left: 24px; }
+.node-tree li { position: relative; }
+.node-tree li li { padding-top: 13px; }
+.node-tree li li::before, .node-tree li li::after { content: ''; position: absolute; top: 0; left: -12px; }
+.node-tree li li::before { height: 46px; width: 12px; border: solid #77604d; border-width: 0 0 1px 1px; border-radius: 0 0 0 7px; }
+.node-tree li li:not(:last-child)::after { bottom: 0; border-left: 1px solid #77604d; }
+.graph-node {
+  color: var(--subtle); background: #232628; border: 1px solid #414547; border-radius: 8px; padding: 10px 12px;
+  width: 100%; min-height: 65px; display: flex; align-items: center; gap: 12px; text-align: left;
+}
+.graph-node svg { color: var(--green); }
+.graph-node span { display: grid; gap: 3px; min-width: 0; }
+.graph-node small, .graph-node code, .exchange small { font: 11px/1.35 var(--mono); color: var(--muted); }
+.graph-node code { margin-left: auto; max-width: 35%; overflow-wrap: anywhere; }
+.graph-node strong { font: 550 13px/1.45 'Segoe UI',system-ui,sans-serif; overflow-wrap: anywhere; }
+.graph-node:hover { border-color: var(--muted); }
+.graph-node[aria-pressed=true] { border-color: var(--ginger); background: #312b26; }
+.graph-node[aria-pressed=true] :is(svg, small, code), .issue-chat .panel-heading svg { color: var(--ginger); }
+.node-detail { align-self: start; padding: 24px; overflow-wrap: anywhere; position: sticky; top: 0; }
+.node-detail h2 { margin: 12px 0; font-size: 21px; line-height: 1.3; letter-spacing: -.035em; }
+.node-detail p, .exchange p { white-space: pre-wrap; color: var(--subtle); font-size: 14px; line-height: 1.65; }
+.node-detail p { max-height: 380px; overflow: auto; }
+.node-detail a { display: block; margin-top: 15px; font-size: 13px; }
+.node-detail button { margin-top: 20px; }
+.chat-scroll { padding: 20px; max-height: min(52vh, 600px); overflow-y: auto; overflow-wrap: anywhere; }
+.exchange { margin: 16px 0; }
+.exchange .question-bubble {
+  background: #302a25; border: 1px solid #504134; border-radius: 10px 10px 2px 10px; padding: 9px 13px;
+  color: var(--text); width: fit-content; max-width: 85%; margin: 0 0 16px auto;
+}
+.exchange small { display: block; margin: 6px 0; color: var(--green); }
+.chat-scroll [role=alert] { color: var(--red); font-size: 13px; }
+.composer { border-top: 1px solid var(--line); padding: 16px 20px; }
+.citations, .prompts { display: flex; gap: 6px; flex-wrap: wrap; }
+.citations button, .prompts button {
+  padding: 6px 10px; background: var(--raised); color: var(--subtle); font-size: 12px; border: 1px solid #414547; border-radius: 6px;
+}
+.citations button { display: inline-flex; align-items: center; gap: 4px; margin-top: 9px; font: 11px var(--mono); color: var(--ginger); }
+.citations button:hover, .prompts button:enabled:hover { border-color: var(--ginger); }
+.ask-row { margin-top: 13px; display: flex; gap: 10px; align-items: center; }
+.ask-row textarea { min-width: 0; margin: 0; min-height: 50px; max-height: 180px; }
+.issue-chat > p { padding: 16px; }
+@media (max-width: 1050px) {
+  .entry-header .case-detail { max-width: 100%; }
+  .entry-header .graph-art { display: none; }
+  .evidence-map { grid-template-columns: 1fr; }
+  .node-tree { border: 0; border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+}
+@media (max-width: 700px) {
+  .result-nav { justify-content: space-between; gap: 4px; }
+  .result-nav button { font-size: 12px; padding-inline: 0; gap: 4px; }
+  .node-tree, .node-detail, .composer, .chat-scroll { padding: 14px; }
+  .graph-node { padding: 9px 8px; gap: 7px; }
+  .graph-node code { font-size: 10px; }
+  .graph-node svg { width: 14px; }
+  .report-form input:not([type=checkbox]), .report-form textarea, .ask-row textarea { font-size: 16px; }
+  .node-tree ul ul { padding-left: 15px; }
+}
+@media (max-width: 400px) { .result-nav button svg { display: none; } }

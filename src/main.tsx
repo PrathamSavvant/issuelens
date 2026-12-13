@@ -9,6 +9,7 @@ import {
   CircleAlert,
   CircleDot,
   ClipboardList,
+  Plus,
   Clipboard,
   Code2,
   FileText,
@@ -24,13 +25,15 @@ import {
   Square,
   Tag,
 } from 'lucide-react';
-import type { DeveloperBrief, Mode, Run, Timeline } from '../server/contracts.ts';
+import { Explore } from './Explore.tsx';
+import type { DeveloperBrief, Exchange, Report, Mode, Run, Timeline } from '../server/contracts.ts';
 import { sampleReports } from '../server/sample-reports.ts';
 import './styles.css';
 
 type Case = { issue: number; title: string; area: string; intent: string; description: string };
 type Config = { cases: Case[]; liveAI: boolean; githubRepo: string | null; githubWrites: boolean };
 const modeNames: Record<Mode, string> = {
+  custom: 'Custom issue',
   replay: 'Demo replay',
   sample_ai: 'Live AI · samples',
   github: 'Live AI · GitHub',
@@ -42,6 +45,7 @@ const verdictNames = {
   new_issue: 'New issue',
 };
 const statusNames = {
+  complete: 'Report ready',
   queued: 'Queued',
   running: 'Investigating',
   review: 'Awaiting approval',
@@ -103,16 +107,17 @@ function TraceItem({ item }: { item: Timeline }) {
   );
 }
 
-function BriefPanel({ brief, questions, issue, replay }: {
-  brief: DeveloperBrief; questions: boolean; issue: number; replay: boolean;
+function BriefPanel({ brief, questions, run }: {
+  brief: DeveloperBrief; questions: boolean; run: Run;
 }) {
+  const heading = run.mode === 'replay' ? 'Sample brief' : run.report && (!run.report.live || run.analysisFallback) ? 'Local brief' : 'AI developer brief';
   const [copyState, setCopyState] = useState('Copy brief');
   const title = questions ? 'Questions for the reporter' : 'Reproduction plan';
   const priority = brief.priority === 'Unknown' ? 'Unclear' : brief.priority;
   const fileRefs = brief.files.map(file => file.path + ' (PR #' + file.pull + ')');
   async function copyBrief() {
     const lines = [
-      'Issue #' + issue + ' — ' + (replay ? 'Sample developer brief' : 'AI developer brief'),
+      (run.report ? run.report.title || 'Custom report' : 'Issue #' + run.issue) + ' — ' + heading,
       'Suggested priority: ' + priority, brief.impact, '',
       questions ? title : title + ' (proposed, not run)',
       ...brief.checklist.map((step, i) => (i + 1) + '. ' + step),
@@ -127,7 +132,7 @@ function BriefPanel({ brief, questions, issue, replay }: {
     <section className="brief-panel card" aria-label="Developer brief">
       <div className="panel-heading">
         <ClipboardList size={17} />
-        <h2>{replay ? 'Sample brief' : 'AI developer brief'}</h2>
+        <h2>{heading}</h2>
         <button className="icon-button copy-brief" onClick={() => void copyBrief()} aria-live="polite">
           {copyState === 'Copied' ? <Check size={14} /> : <Clipboard size={14} />} {copyState}
         </button>
@@ -154,6 +159,9 @@ function App() {
   const [selected, setSelected] = useState(101);
   const [githubIssue, setGitHubIssue] = useState('');
   const [mode, setMode] = useState<Mode>('replay');
+  const [draft, setDraft] = useState<Report>({ title: '', body: '', live: false });
+  const custom = mode === 'custom';
+  const samples = mode === 'replay' || mode === 'sample_ai';
   const [run, setRun] = useState<Run | null>(null);
   const [requesting, setRequesting] = useState(false);
   const [error, setError] = useState('');
@@ -165,16 +173,16 @@ function App() {
   const streamId = running ? run?.id : undefined;
   const selection = config?.cases.find((item) => item.issue === selected);
   const proposal = run?.proposal;
-  const requestedIssue = mode === 'github' ? Number(githubIssue) : selected;
+  const requestedIssue = custom ? 0 : mode === 'github' ? Number(githubIssue) : selected;
   const activeRepo = mode === 'github' ? config?.githubRepo : 'sample/storefront';
   const sourceIssue = proposal?.evidence.find(source => 'state' in source && source.number === requestedIssue);
-  const report = mode === 'github'
+  const report = custom ? draft.body : mode === 'github'
     ? (sourceIssue && 'body' in sourceIssue ? sourceIssue.body : undefined)
     : sampleReports[selected];
   const toolCount = run?.events.filter((item) => item.kind === 'tool').length ?? 0;
   const tokens = run?.events.reduce((total, item) => total + (item.tokens ?? 0), 0) ?? 0;
   const endOfInvestigation = run?.events.find((item) =>
-    ['Approval requested', 'Investigation ended', 'Investigation stopped'].includes(item.title),
+    ['Approval requested', 'Report ready', 'Investigation ended', 'Investigation stopped'].includes(item.title),
   )?.at;
   const lastTime = run
     ? new Date(endOfInvestigation ?? run.updatedAt).getTime() - new Date(run.createdAt).getTime()
@@ -197,7 +205,8 @@ function App() {
             if (!mounted) return;
             setRun(previous);
             setMode(previous.mode);
-            if (previous.mode === 'github') setGitHubIssue(String(previous.issue));
+            if (previous.report) setDraft(previous.report);
+            else if (previous.mode === 'github') setGitHubIssue(String(previous.issue));
             else setSelected(previous.issue);
           } catch {
             localStorage.removeItem(runKey);
@@ -242,9 +251,9 @@ function App() {
   function select(next: number) {
     if (running || requesting) return;
     setQueueExpanded(false);
-    if (mode !== 'github' && next === selected) return;
+    if (samples && next === selected) return;
     setSelected(next);
-    if (mode === 'github') setMode('replay');
+    if (!samples) setMode('replay');
     setRun(null);
     setError('');
     setCopied(false);
@@ -252,6 +261,7 @@ function App() {
   }
 
   function changeMode(value: Mode) {
+    setQueueExpanded(false);
     if (value === mode) return;
     setMode(value);
     setRun(null);
@@ -277,8 +287,14 @@ function App() {
   const start = () => {
     followTrace.current = true;
     setCopied(false);
-    return execute(() => api<Run>('/api/runs', 'POST', { issue: requestedIssue, mode }));
+    return execute(() => api<Run>('/api/runs', 'POST', custom ? { mode, report: draft } : { issue: requestedIssue, mode }));
   };
+  function editReport() {
+    setRun(null);
+    setError('');
+    setCopied(false);
+    localStorage.removeItem(runKey);
+  }
   const decide = (decision: 'approve' | 'reject') =>
     run &&
     proposal &&
@@ -302,12 +318,12 @@ function App() {
           <span className="top-divider" />
           <div className="repo-name">
             <BookOpen size={16} />
-            {activeRepo ? <span>{activeRepo.split('/')[0]} <em>/</em> <b>{activeRepo.split('/')[1]}</b></span> : <span>GitHub workspace</span>}
+            {custom ? <span>Standalone report</span> : activeRepo ? <span>{activeRepo.split('/')[0]} <em>/</em> <b>{activeRepo.split('/')[1]}</b></span> : <span>GitHub workspace</span>}
           </div>
           <span className="top-spacer" />
           <span className={`mode-badge ${mode !== 'replay' ? 'mode-live' : ''}`}>
             <i />
-            {modeNames[mode]}
+            {custom ? draft.live ? 'Live AI · report' : 'Local checks' : modeNames[mode]}
           </span>
         </div>
       </header>
@@ -336,14 +352,18 @@ function App() {
               <span className="count">{config?.cases.length ?? '…'}</span>
             </div>
             <div className="queue-items" id="queue-items">
+              <button className="custom-launch" aria-pressed={custom} disabled={running || requesting}
+                onClick={() => { changeMode('custom'); if (custom && run) { editReport(); setDraft({ title: '', body: '', live: false }); } }}>
+                <Plus size={16} />{custom && run ? 'New report' : 'Custom issue'}
+              </button>
               <div className="case-list">
                 {config?.cases.map((item) => (
                   <button
                     key={item.issue}
-                    className={`case ${mode !== 'github' && selected === item.issue ? 'selected' : ''}`}
+                    className={`case ${samples && selected === item.issue ? 'selected' : ''}`}
                     onClick={() => select(item.issue)}
                     disabled={running || requesting}
-                    aria-pressed={mode !== 'github' && selected === item.issue}
+                    aria-pressed={samples && selected === item.issue}
                   >
                     <span className="case-meta">
                       <span>#{item.issue}</span>
@@ -362,6 +382,7 @@ function App() {
                   disabled={!config || running || requesting}
                   onChange={(event) => changeMode(event.target.value as Mode)}
                 >
+                  <option value="custom">Custom issue</option>
                   <option value="replay">Demo replay</option>
                   <option value="sample_ai" disabled={!config?.liveAI}>
                     Live AI · sample records
@@ -371,7 +392,7 @@ function App() {
                   </option>
                 </select>
                 <p className="side-note">
-                  {mode === 'replay'
+                  {custom ? 'Analyze a pasted report without connecting to GitHub.' : mode === 'replay'
                     ? 'Sample issues with a repeatable tool sequence.'
                     : mode === 'sample_ai'
                       ? 'The model chooses tools against sample data.'
@@ -382,18 +403,32 @@ function App() {
           </aside>
 
           <div className="main-column">
-            <section className="case-header">
+            <section className={custom && !run ? 'case-header entry-header' : 'case-header'}>
               <div className="graph-art" aria-hidden="true" />
               <div className="case-detail">
                 <div className="issue-kicker">
                   <CircleDot size={14} />
-                  <span>{mode === 'github' ? 'GitHub issue' : `Issue #${selected}`}</span>
-                  {mode !== 'github' && selection && <span className="issue-category">{selection.area}</span>}
+                  <span>{custom ? 'Custom issue' : mode === 'github' ? 'GitHub issue' : `Issue #${selected}`}</span>
+                  {samples && selection && <span className="issue-category">{selection.area}</span>}
                 </div>
                 <h1>
-                  {mode === 'github' ? 'Investigate a repository issue' : (selection?.title ?? 'Loading issue…')}
+                  {custom ? run ? draft.title.trim() || 'Custom report' : 'Analyze a bug report' : mode === 'github' ? 'Investigate a repository issue' : (selection?.title ?? 'Loading issue…')}
                 </h1>
-                {mode === 'github' ? (
+                {custom ? run ? <p>{run.analysisFallback ? 'AI unavailable. Showing local checks.' : draft.live ? 'AI analysis of the pasted report.' : 'Local checks only.'} No GitHub changes.</p> : (
+                  <div className="report-form">
+                    <label>Title <small>Optional</small><input placeholder="Short description of the bug" maxLength={140}
+                      value={draft.title} disabled={requesting} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
+                    <label>Issue description <small>{draft.body.length} / 3,000</small>
+                      <textarea placeholder="Paste the report here. Include the version, steps, what happened and what you expected." rows={6}
+                        maxLength={3000} value={draft.body} disabled={requesting} onChange={event => setDraft({ ...draft, body: event.target.value })} />
+                    </label>
+                    <label className="live-choice"><input type="checkbox" checked={draft.live} disabled={!config?.liveAI || requesting}
+                      onChange={event => setDraft({ ...draft, live: event.target.checked })} /> Use live AI</label>
+                    <p className="side-note">{draft.live ? 'The report and follow-up questions go to the configured model. ' :
+                      'Local checks look for missing details. '}{!config?.liveAI && 'Configure Ollama or OpenAI to enable AI analysis. '}
+                      Reports are saved on this server. Remove secrets before submitting.</p>
+                  </div>
+                ) : mode === 'github' ? (
                   <label className="issue-entry">
                     Issue number
                     <input
@@ -427,7 +462,7 @@ function App() {
                 ) : (
                   <button
                     className="button primary"
-                    disabled={!config || requesting || !Number.isSafeInteger(requestedIssue) || requestedIssue < 1}
+                    disabled={!config || requesting || (custom ? draft.body.trim().length < 8 || (draft.live && !config.liveAI) : !Number.isSafeInteger(requestedIssue) || requestedIssue < 1)}
                     onClick={() => void start()}
                   >
                     {requesting ? (
@@ -437,17 +472,19 @@ function App() {
                     ) : (
                       <Search size={16} />
                     )}
-                    {run ? 'Investigate again' : 'Investigate'}
+                    {custom ? run ? 'Analyze again' : 'Analyze report' : run ? 'Investigate again' : 'Investigate'}
                   </button>
                 )}
+                {custom && run && !running && <button className="button secondary" disabled={requesting} onClick={editReport}>Edit report</button>}
               </div>
             </section>
 
+            {(!custom || run) && <Explore key={run?.id} run={run} send={question => api<Exchange[]>(`/api/runs/${run!.id}/chat`, 'POST', { question })}>
             <div className={`inspection-grid ${run ? 'has-run' : ''}`}>
               <div className="investigation-column">
                 {proposal?.brief && run && (
                   <BriefPanel key={run.id} brief={proposal.brief} questions={proposal.verdict === 'needs_info'}
-                    issue={run.issue} replay={run.mode === 'replay'} />
+                    run={run} />
                 )}
                 <section className="trace-panel card">
                   <div className="panel-heading">
@@ -469,7 +506,7 @@ function App() {
                       <Activity size={14} />
                       <strong>{formatDuration(lastTime)}</strong> elapsed
                     </span>
-                    {run.mode !== 'replay' && (
+                    {run.mode !== 'replay' && (!custom || draft.live) && (
                       <span>
                         <Radar size={14} />
                         <strong>{tokens}</strong> tokens
@@ -510,11 +547,12 @@ function App() {
                   <div className="review-body">
                     <span className={`verdict ${proposal.verdict}`}>
                       <Tag size={14} />
-                      {verdictNames[proposal.verdict]}
+                      {custom && proposal.verdict === 'new_issue' ? 'Ready to verify' : verdictNames[proposal.verdict]}
                     </span>
                     <p className="summary">{proposal.summary}</p>
                     <div className="evidence-list">
                       <h3>Evidence</h3>
+                      {run.report && <p className="summary pasted-text">{run.report.body}</p>}
                       {proposal.evidence.map((source) => {
                         const Icon = 'pull' in source ? GitBranch : 'mergeSha' in source ? GitPullRequest : CircleDot;
                         const content = (
@@ -607,7 +645,7 @@ function App() {
                       </div>
                     )}
                     {run.status === 'rejected' && <p className="review-state">Proposal rejected.</p>}
-                    {report && <details className="original-report"><summary>Original issue report <ChevronRight size={14} /></summary><p>{report}</p></details>}
+                    {!custom && report && <details className="original-report"><summary>Original issue report <ChevronRight size={14} /></summary><p>{report}</p></details>}
                   </div>
                 ) : (
                   <div className="issue-report">
@@ -618,6 +656,7 @@ function App() {
                 )}
               </section>
             </div>
+            </Explore>}
           </div>
         </div>
 
