@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="410" height="220" viewBox="0 0 410 220" fill="none">
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#595b52" opacity=".55"/>
+    </pattern>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(30)">
+      <path d="M0 0v6" stroke="#ac784f" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="410" height="220" fill="url(#grid)"/>
+  <g stroke="#50554f" stroke-width="1.4" fill="none">
+    <path d="M0 122h58c30 0 23 40 56 40h88c35 0 28 32 63 32h145"/>
+    <path d="M0 68h40c35 0 29 24 65 24h60c32 0 30-35 65-35h48c31 0 34-31 64-31h68"/>
+  </g>
+  <path d="M0 122h102c31 0 28-30 60-30h64c31 0 29-38 64-38h120" stroke="#a5b3a1" stroke-width="2.2"/>
+  <path d="M0 163h46c29 0 27-41 61-41h61c34 0 30 35 66 35h60c36 0 33 18 68 18h48" stroke="#b87b54" stroke-width="2.2"/>
+  <path d="M0 122h179c46 0 43-23 86-23h145" stroke="#f3a36b" stroke-width="3"/>
+  <g fill="#252925" stroke="#9caa99" stroke-width="2.4"><circle cx="121" cy="111" r="4.5"/><circle cx="181" cy="92" r="4.5"/><circle cx="318" cy="54" r="4.5"/></g>
+  <g fill="#272722" stroke="#c4855f" stroke-width="2"><circle cx="134" cy="122" r="5"/><circle cx="253" cy="157" r="5"/><circle cx="382" cy="175" r="5"/></g>
+  <g fill="#282821" stroke="#f3a36b" stroke-width="2.6"><circle cx="69" cy="122" r="5"/><circle cx="181" cy="122" r="5"/><circle cx="383" cy="99" r="5"/></g>
+  <circle cx="296" cy="99" r="42" stroke="#a67956" stroke-dasharray="2 7"/>
+  <circle cx="296" cy="99" r="32" fill="#2e2d25" stroke="#e8aa78" stroke-width="2.5"/>
+  <circle cx="296" cy="99" r="26" fill="url(#hatch)" stroke="#82694e"/>
+  <path d="M268 101c10-2 14-2 24-2h32" stroke="#f4b383" stroke-width="2.5"/>
+  <circle cx="296" cy="99" r="7" fill="#f5ac76" stroke="#302820" stroke-width="3"/>
+  <path d="m319 122 20 20" stroke="#292821" stroke-width="10" stroke-linecap="round"/>
+  <path d="m320 123 19 19" stroke="#e8aa78" stroke-width="6" stroke-linecap="round"/>
+</svg>
