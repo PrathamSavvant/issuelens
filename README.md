@@ -1,2 +1,123 @@
-# issuelens
-IssueLens investigates GitHub issues, checks fixes against releases, and prepares evidence-backed triage recommendations for human review.
+# IssueLens
+
+**Did the fix ship in the version the user is running?**
+
+Two people report that a CSV export stops at 100 rows. One is on a release from before the fix. The other is on a release that already includes it. Closing both reports as duplicates could hide a regression.
+
+IssueLens helps GitHub maintainers make that call. It finds related issues, checks the pull request against the reported release tag, and shows the evidence behind a suggested label. A reviewer decides whether to apply it.
+
+[Run the demo](#run-the-demo) · [Connect a model](#connect-a-model) · [Use a GitHub repository](#use-a-github-repository) · [How it works](#how-it-works)
+
+![IssueLens reviewing sample issue 101. The release check confirms PR 58 shipped in v2.6.0, and the developer brief suggests how to reproduce the missing rows.](issuelens-demo.png)
+
+## Run the demo
+
+You need **Node.js 24 or later** and npm. Demo replay works without a model, API keys, or GitHub access.
+
+```sh
+git clone https://github.com/PrathamSavvant/issuelens.git
+cd issuelens
+npm ci
+npm run build
+npm start
+```
+
+Open [localhost:4173](http://localhost:4173), keep **Demo replay** selected, and click **Investigate**. If you downloaded the source, start with `npm ci` in the extracted project folder.
+
+### Compare three reports
+
+Start with **#101**. Under **Evidence**, expand **PR #58 in v2.6.0**. Then investigate **#102** and compare the release checks.
+
+| Sample report | Decisive evidence | Suggested label |
+| --- | --- | --- |
+| **#101** · 350 orders shown, 100 exported | The reported `v2.6.0` tag includes the fix for #41. The symptom has returned. | Possible regression |
+| **#102** · 240 orders shown, 100 exported | The reporter is running `v2.3.0`, the same version affected by #41, before the fix shipped. | Likely duplicate |
+| **#103** · “The dashboard is broken” | The report gives no version, affected view, or reproducible symptom. | Needs information |
+
+Use **Copy brief** to hand off the suggested priority, manual checks, and up to three files from cited pull requests. Incomplete reports get follow-up questions instead. The draft reply is separate so you can edit it before posting. In replay, **Approve label** only changes the local demo.
+
+## Connect a model
+
+Copy [`.env.example`](.env.example) to `.env` in the project root. Choose one provider, restart the app, then select **Live AI · sample records**. The model now chooses which tools to call against the same sample data. Its conclusions can vary.
+
+| Provider | Settings in `.env` |
+| --- | --- |
+| OpenAI | Set `OPENAI_API_KEY`. Use `OPENAI_MODEL` to override the default model. |
+| Ollama | Leave `OPENAI_API_KEY` empty. Set `OLLAMA_URL=http://127.0.0.1:11434` and `OLLAMA_MODEL=qwen3`. Start Ollama with the model installed. |
+
+If both providers are configured, OpenAI takes precedence. Run one sample before a live walkthrough to give a local model time to load.
+
+## Use a GitHub repository
+
+1. Configure a model and set `GITHUB_REPO=owner/repository` for one repository. Use a dedicated demo repository for a public walkthrough.
+2. For authenticated reads, set `GITHUB_TOKEN` to a fine-grained token scoped to that repository with read access to Issues, Pull requests, and Contents. Keep `ENABLE_GITHUB_WRITES=false` while testing.
+3. Restart the server, select **Live AI · GitHub**, enter an issue number, and click **Investigate**. A report with an exact version tag and an earlier issue linked to a merged fix makes a good first case.
+
+> [!IMPORTANT]
+> Live mode sends issue and pull request text to the configured model. The app uses anonymous browser sessions. Anyone who can access a write-enabled instance can approve a proposed label. Restrict access before enabling writes or connecting private data.
+
+<details>
+<summary><strong>Enable label approval on GitHub</strong></summary>
+
+Give the token **Issues: Read and write**, set `ENABLE_GITHUB_WRITES=true`, and restart the server. Create these labels in the target repository first.
+
+- `triage: duplicate`
+- `triage: possible regression`
+- `triage: needs information`
+- `triage: new issue`
+
+Approval applies the exact proposed label to the selected issue. The server rejects stale or repeated approvals. If the label is already present, it records success without adding it again. IssueLens never posts the reply, edits code, or closes an issue.
+
+</details>
+
+## How it works
+
+```mermaid
+flowchart TD
+    A[Select issue] --> B[Investigate with read-only tools]
+    B --> C{Evidence supports the draft?}
+    C -->|One retry| B
+    C -->|Still unsupported| D[Stop for manual review]
+    C -->|Yes| E[Show sources, draft reply and optional brief]
+    E --> F{Reviewer decision}
+    F -->|Reject| G[Leave issue unchanged]
+    F -->|Approve with writes enabled| H[Apply proposed label]
+```
+
+The React interface streams progress from the Node.js API using Server-Sent Events. SQLite stores the trace, proposal, and decision so you can refresh during a review. LangGraph coordinates the investigation and evidence review within ten investigation turns and a 145-second deadline.
+
+| Read-only MCP tool | What it checks |
+| --- | --- |
+| `read_issue` | The report, symptoms, labels, and reported version |
+| `search_issues` | Earlier reports with matching keywords in the same repository |
+| `read_pull` | Whether a linked pull request merged and which files changed |
+| `check_release` | Whether the merge commit is an ancestor of the reported tag or the tag points to that commit |
+
+**What the evidence can prove.** A possible regression requires the selected report, an earlier issue, the fix PR, and a positive comparison for the reported version. Zod validates the data shapes, and server checks reject citations the tools never returned. A release match establishes that the commit shipped. It cannot prove that the same code caused the new symptom. A cherry-picked fix can also have a different commit ID.
+
+**What the brief can suggest.** The model can rank file paths returned by cited PRs and propose manual checks. IssueLens does not read file contents or run those checks. The brief has a 25-second budget within the run deadline. If it fails, the reviewed label and reply remain available.
+
+## Development
+
+| Command | Purpose |
+| --- | --- |
+| `npm run dev` | Start the Node API with Vite middleware |
+| `npm test` | Run the Node test suite, including MCP, evidence checks, cancellation, session isolation, and mocked GitHub writes |
+| `npm run build` | Type-check the project and build the React app |
+| `npm run mcp` | Expose the four read-only tools over standard input and output |
+
+<details>
+<summary><strong>Run with Docker</strong></summary>
+
+```sh
+docker build -t issuelens .
+docker run --rm -p 127.0.0.1:4173:4173 -v investigator-data:/app/.data issuelens
+```
+
+For live mode, add `--env-file .env` before the final image name. Use a model endpoint reachable from inside the container. Run one instance with persistent storage to retain SQLite history.
+
+</details>
+
+### AI assistance
+
+AI helped scaffold the interface, agent workflow, tools, and tests. Two failures shaped the review checks. A substring match confused `v2.6.0` with `v2.6.01`, and a local Qwen3 run treated a vague dashboard complaint as a duplicate. The server now checks complete version strings and requests more detail when the report lacks a concrete symptom.
