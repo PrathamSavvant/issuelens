@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Mode, Run, Status, Timeline } from './contracts.ts';
+import type { Mode, Report, Run, Status, Timeline } from './contracts.ts';
 
 export function createStore(filename: string) {
   const db = new DatabaseSync(filename);
@@ -26,9 +26,10 @@ export function createStore(filename: string) {
 
   function event(run: Run, item: Omit<Timeline, 'at'>) { run.events.push({ ...item, at: new Date().toISOString() }); }
 
-  function create(owner: string, issue: number, mode: Mode): Run {
+  function create(owner: string, issue: number, mode: Mode, report?: Report): Run {
     const now = new Date().toISOString();
     const run: Run = { id: randomUUID(), issue, mode, status: 'queued', createdAt: now, updatedAt: now, events: [], proposal: null, action: null };
+    if (report) run.report = report;
     insert.run(run.id, owner, run.status, JSON.stringify(run));
     return run;
   }

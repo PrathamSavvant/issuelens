@@ -8,10 +8,21 @@ export const labels = {
 } as const;
 
 export const Verdict = z.enum(['duplicate', 'regression', 'needs_info', 'new_issue']);
-export const Mode = z.enum(['replay', 'sample_ai', 'github']);
+export const Mode = z.enum(['replay', 'sample_ai', 'github', 'custom']);
 export type Mode = z.infer<typeof Mode>;
 export const IssueNumber = z.number().int().positive().max(999999999);
-export const NewRun = z.object({ mode: Mode, issue: IssueNumber }).strict();
+export const Report = z.object({
+  title: z.string().trim().max(140).default(''),
+  body: z.string().trim().min(8).max(3000),
+  live: z.boolean().default(false),
+}).strict();
+export type Report = z.infer<typeof Report>;
+export const NewRun = z.union([
+  z.object({ mode: Mode.exclude(['custom']), issue: IssueNumber }).strict(),
+  z.object({ mode: z.literal('custom'), report: Report }).strict(),
+]);
+export const Question = z.object({ question: z.string().trim().min(2).max(500) }).strict();
+export type Exchange = { question: string; answer: string; sources: string[]; engine: 'ai' | 'local' | 'fallback' };
 export const Resolution = z.object({
   verdict: Verdict,
   summary: z.string().trim().min(12).max(440),
@@ -46,9 +57,10 @@ export type DeveloperBrief = {
   files: { path: string; pull: number }[];
 };
 export type Proposal = Resolution & { revision: string; label: string; evidence: Evidence[]; brief?: DeveloperBrief };
-export type Status = 'queued' | 'running' | 'review' | 'applying' | 'applied' | 'rejected' | 'cancelled' | 'failed';
+export type Status = 'queued' | 'running' | 'review' | 'complete' | 'applying' | 'applied' | 'rejected' | 'cancelled' | 'failed';
 export type Timeline = { kind: 'system' | 'tool' | 'result' | 'model' | 'review' | 'action' | 'error'; title: string; detail: string; at: string; ms?: number; tokens?: number };
 export type Run = {
+  report?: Report; chat?: Exchange[]; analysisFallback?: boolean;
   id: string; issue: number; mode: Mode; status: Status; createdAt: string; updatedAt: string;
   proposal: Proposal | null; events: Timeline[]; action: { label: string; url: string | null; at: string } | null;
 };

@@ -3,8 +3,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
-import { Decision, NewRun } from './contracts.ts';
-import type { Run } from './contracts.ts';
+import { Decision, NewRun, Question } from './contracts.ts';
+import type { Run, Timeline } from './contracts.ts';
+import { analyzeReport, answerQuestion, usesAI } from './assistant.ts';
 import { cases } from './fixtures.ts';
 import { investigate, runTimeoutMs } from './investigate.ts';
 import { OllamaModel, OpenAIModel, replayModel } from './model.ts';
@@ -24,11 +25,12 @@ async function readJson(request: IncomingMessage) {
   if (!request.headers['content-type']?.startsWith('application/json')) throw new RequestError(415, 'Send an application/json request.');
   const chunks: Buffer[] = [];
   let size = 0;
-  if (Number(request.headers['content-length']) > 4096) throw new RequestError(413, 'Request is too large.');
+  const limit = 20480;
+  if (Number(request.headers['content-length']) > limit) throw new RequestError(413, 'Request is too large.');
   for await (const chunk of request) {
     const buffer = Buffer.from(chunk);
     size += buffer.length;
-    if (size > 4096) throw new RequestError(413, 'Request is too large.');
+    if (size > limit) throw new RequestError(413, 'Request is too large.');
     chunks.push(buffer);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown; }
@@ -59,6 +61,7 @@ export function createApp(options: Options) {
   store.recover();
   const active = new Map<string, { owner: string; controller: AbortController }>();
   const starts: Record<'live' | 'replay', number[]> = { live: [], replay: [] };
+  let questions: number[] = [];
   const staticRoot = resolve(options.staticRoot ?? 'dist');
   const sse = new Set<ServerResponse>();
 
@@ -70,13 +73,21 @@ export function createApp(options: Options) {
     const repository = run.mode === 'github' ? options.github! : sampleRepository;
     store.change(run.id, owner, ['queued'], current => {
       current.status = 'running';
-      store.event(current, { kind: 'system', title: 'Investigation started', detail: `Issue #${run.issue} · ${replay ? 'Deterministic demo replay' : run.mode === 'github' ? 'Live AI on GitHub' : 'Live AI on sample records'}` });
+      store.event(current, { kind: 'system', title: 'Investigation started', detail: run.report ? 'Standalone report. No repository connection.' : `Issue #${run.issue} · ${replay ? 'Deterministic demo replay' : run.mode === 'github' ? 'Live AI on GitHub' : 'Live AI on sample records'}` });
     });
-    void investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!,
-      emit: item => { store.change(run.id, owner, ['running'], current => store.event(current, item)); },
-    }).then(proposal => {
+    const emit = (item: Omit<Timeline, 'at'>) => { store.change(run.id, owner, ['running'], current => store.event(current, item)); };
+    const task = run.report ? analyzeReport(run.report, options.model, signal, emit)
+      : investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!, emit })
+        .then(proposal => ({ proposal, fallback: false }));
+    void task.then(({ proposal, fallback }) => {
       store.change(run.id, owner, ['running'], current => {
         current.proposal = proposal;
+        if (run.report) {
+          current.status = 'complete';
+          current.analysisFallback = fallback;
+          store.event(current, { kind: 'review', title: 'Report ready', detail: 'Review your brief or ask a follow-up. No GitHub action is available.' });
+          return;
+        }
         current.status = 'review';
         store.event(current, { kind: 'action', title: 'Approval requested', detail: `Proposed label: ${proposal.label}` });
       });
@@ -100,7 +111,7 @@ export function createApp(options: Options) {
       if (!run) { response.end(); return; }
       const snapshot = JSON.stringify(run);
       if (snapshot !== previous) { response.write(`data: ${snapshot}\n\n`); previous = snapshot; }
-      if (['review', 'applied', 'rejected', 'cancelled', 'failed'].includes(run.status)) { response.end(); return; }
+      if (['complete', 'review', 'applied', 'rejected', 'cancelled', 'failed'].includes(run.status)) { response.end(); return; }
       if (Date.now() - heartbeat > 10000) { response.write(': keepalive\n\n'); heartbeat = Date.now(); }
     };
     const interval = setInterval(tick, 175);
@@ -140,23 +151,26 @@ export function createApp(options: Options) {
     }
     if (method === 'POST' && path === '/api/runs') {
       const parsed = NewRun.safeParse(await readJson(request));
-      if (!parsed.success) throw new RequestError(400, 'Choose a mode and enter a valid issue number.');
-      const { mode, issue } = parsed.data;
-      if (mode !== 'github' && !cases.some(sample => sample.issue === issue)) throw new RequestError(404, 'Choose one of the sample issues.');
-      if (mode !== 'replay' && !options.model) throw new RequestError(503, 'Configure OpenAI or Ollama to enable live AI.');
+      if (!parsed.success) throw new RequestError(400, 'Provide a valid issue number or a report of 8 to 3,000 characters.');
+      const { mode } = parsed.data;
+      const report = parsed.data.mode === 'custom' ? parsed.data.report : undefined;
+      const issue = parsed.data.mode === 'custom' ? 0 : parsed.data.issue;
+      const live = report ? report.live : mode !== 'replay';
+      if (!report && mode !== 'github' && !cases.some(sample => sample.issue === issue)) throw new RequestError(404, 'Choose one of the sample issues.');
+      if (live && !options.model) throw new RequestError(503, 'Configure OpenAI or Ollama to enable live AI.');
       if (mode === 'github' && !options.github) throw new RequestError(503, 'Configure a dedicated GitHub repository first.');
       if (active.size >= 6 || [...active.values()].some(run => run.owner === owner)) throw new RequestError(429, 'An investigation is already running or the server is busy.');
-      const bucket = mode === 'replay' ? 'replay' : 'live';
+      const bucket = live ? 'live' : 'replay';
       const now = Date.now();
       starts[bucket] = starts[bucket].filter(time => now - time < 600000);
       if (starts[bucket].length >= (bucket === 'live' ? 16 : 75)) throw new RequestError(429, 'The demo has reached its run limit. Try again in a few minutes.');
       starts[bucket].push(now);
-      const run = store.create(owner, issue, mode);
+      const run = store.create(owner, issue, mode, report);
       start(run, owner);
       json(response, 202, store.get(run.id, owner));
       return;
     }
-    const match = /^\/api\/runs\/([a-f\d-]+)(?:\/(events|stop|decision))?$/.exec(path);
+    const match = /^\/api\/runs\/([a-f\d-]+)(?:\/(events|stop|decision|chat))?$/.exec(path);
     if (!match || !uuid.test(match[1])) throw new RequestError(404, 'Endpoint unavailable.');
     const [, id, action] = match;
     const run = store.get(id, owner);
@@ -174,7 +188,32 @@ export function createApp(options: Options) {
       json(response, 200, stopped);
       return;
     }
+    if (method === 'POST' && action === 'chat') {
+      const parsed = Question.safeParse(await readJson(request));
+      if (!parsed.success) throw new RequestError(400, 'Ask a question of 2 to 500 characters.');
+      if (!run.proposal || run.status === 'applying') throw new RequestError(409, 'Wait for a completed investigation.');
+      if ((run.chat?.length ?? 0) >= 20) throw new RequestError(429, 'This discussion reached 20 questions. Start another investigation to continue.');
+      if (active.has(id) || active.size >= 6) throw new RequestError(429, 'A request is already running. Try again shortly.');
+      if (usesAI(run)) {
+        const now = Date.now();
+        questions = questions.filter(time => now - time < 600000);
+        if (questions.length >= 60) throw new RequestError(429, 'AI chat is busy. Try again in a few minutes.');
+        questions.push(now);
+      }
+      const controller = new AbortController();
+      active.set(id, { owner, controller });
+      try {
+        const turn = await answerQuestion(run, parsed.data.question, options.model, controller.signal);
+        const saved = store.change(id, owner, ['complete', 'review', 'applied', 'rejected', 'applying'], current => {
+          (current.chat ??= []).push(turn);
+        });
+        if (!saved) throw new RequestError(409, 'Refresh the investigation and try again.');
+        json(response, 200, saved.chat);
+      } finally { active.delete(id); }
+      return;
+    }
     if (method === 'POST' && action === 'decision') {
+      if (run.mode === 'custom') throw new RequestError(409, 'Pasted reports have no repository actions.');
       const parsed = Decision.safeParse(await readJson(request));
       if (!parsed.success) throw new RequestError(400, 'Send a valid proposal revision and review decision.');
       const { decision, revision } = parsed.data;
