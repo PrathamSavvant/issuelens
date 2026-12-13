@@ -1,0 +1,233 @@
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { extname, join, resolve, sep } from 'node:path';
+import { Decision, NewRun } from './contracts.ts';
+import type { Run } from './contracts.ts';
+import { cases } from './fixtures.ts';
+import { investigate, runTimeoutMs } from './investigate.ts';
+import { OllamaModel, OpenAIModel, replayModel } from './model.ts';
+import type { Model } from './model.ts';
+import { GitHubRepository, sampleRepository } from './repository.ts';
+import { createStore } from './store.ts';
+
+const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
+const mime: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+
+class RequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+async function readJson(request: IncomingMessage) {
+  if (!request.headers['content-type']?.startsWith('application/json')) throw new RequestError(415, 'Send an application/json request.');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  if (Number(request.headers['content-length']) > 4096) throw new RequestError(413, 'Request is too large.');
+  for await (const chunk of request) {
+    const buffer = Buffer.from(chunk);
+    size += buffer.length;
+    if (size > 4096) throw new RequestError(413, 'Request is too large.');
+    chunks.push(buffer);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown; }
+  catch { throw new RequestError(400, 'Invalid JSON request.'); }
+}
+
+function json(response: ServerResponse, status: number, value: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(value));
+}
+
+export type Options = {
+  db: string; staticRoot?: string; model?: Model; github?: GitHubRepository; githubWrites?: boolean;
+  middleware?: (request: IncomingMessage, response: ServerResponse, next: () => void) => void;
+};
+
+export function settings(env: NodeJS.ProcessEnv) {
+  const github = env.GITHUB_REPO ? new GitHubRepository(env.GITHUB_REPO, env.GITHUB_TOKEN ?? '') : undefined;
+  return {
+    github, githubWrites: Boolean(github && env.GITHUB_TOKEN && env.ENABLE_GITHUB_WRITES === 'true'),
+    model: env.OPENAI_API_KEY ? new OpenAIModel(env.OPENAI_API_KEY, env.OPENAI_MODEL || 'gpt-5.4-mini') :
+      env.OLLAMA_URL ? new OllamaModel(env.OLLAMA_URL, env.OLLAMA_MODEL || 'qwen3') : undefined,
+  };
+}
+
+export function createApp(options: Options) {
+  const store = createStore(options.db);
+  store.recover();
+  const active = new Map<string, { owner: string; controller: AbortController }>();
+  const starts: Record<'live' | 'replay', number[]> = { live: [], replay: [] };
+  const staticRoot = resolve(options.staticRoot ?? 'dist');
+  const sse = new Set<ServerResponse>();
+
+  function start(run: Run, owner: string) {
+    const controller = new AbortController();
+    active.set(run.id, { owner, controller });
+    const replay = run.mode === 'replay';
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(runTimeoutMs)]);
+    const repository = run.mode === 'github' ? options.github! : sampleRepository;
+    store.change(run.id, owner, ['queued'], current => {
+      current.status = 'running';
+      store.event(current, { kind: 'system', title: 'Investigation started', detail: `Issue #${run.issue} · ${replay ? 'Deterministic demo replay' : run.mode === 'github' ? 'Live AI on GitHub' : 'Live AI on sample records'}` });
+    });
+    void investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!,
+      emit: item => { store.change(run.id, owner, ['running'], current => store.event(current, item)); },
+    }).then(proposal => {
+      store.change(run.id, owner, ['running'], current => {
+        current.proposal = proposal;
+        current.status = 'review';
+        store.event(current, { kind: 'action', title: 'Approval requested', detail: `Proposed label: ${proposal.label}` });
+      });
+    }).catch(error => {
+      store.change(run.id, owner, ['running'], current => {
+        current.status = signal.aborted && controller.signal.aborted ? 'cancelled' : 'failed';
+        const detail = signal.aborted ? 'The run reached its time limit. Start a fresh investigation.' : error instanceof Error ? error.message.slice(0, 260) : 'The agent encountered an unexpected error.';
+        store.event(current, { kind: 'error', title: 'Investigation ended', detail });
+      });
+    }).finally(() => active.delete(run.id));
+  }
+
+  function stream(response: ServerResponse, id: string, owner: string) {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    response.flushHeaders();
+    sse.add(response);
+    let previous = '';
+    let heartbeat = Date.now();
+    const tick = () => {
+      const run = store.get(id, owner);
+      if (!run) { response.end(); return; }
+      const snapshot = JSON.stringify(run);
+      if (snapshot !== previous) { response.write(`data: ${snapshot}\n\n`); previous = snapshot; }
+      if (['review', 'applied', 'rejected', 'cancelled', 'failed'].includes(run.status)) { response.end(); return; }
+      if (Date.now() - heartbeat > 10000) { response.write(': keepalive\n\n'); heartbeat = Date.now(); }
+    };
+    const interval = setInterval(tick, 175);
+    response.once('close', () => { clearInterval(interval); sse.delete(response); });
+    tick();
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse) {
+    const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+    const method = request.method ?? 'GET';
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Referrer-Policy', 'same-origin');
+    if (!path.startsWith('/api/')) {
+      if (options.middleware) { options.middleware(request, response, () => response.writeHead(404).end()); return; }
+      if (method !== 'GET' && method !== 'HEAD') throw new RequestError(405, 'Method is unavailable.');
+      const file = path === '/' ? join(staticRoot, 'index.html') : resolve(staticRoot, `.${decodeURIComponent(path)}`);
+      if (!file.startsWith(`${staticRoot}${sep}`) || !existsSync(file) || !statSync(file).isFile()) throw new RequestError(404, 'File unavailable. Run npm run build first if you are setting up the app.');
+      response.writeHead(200, { 'Content-Type': `${mime[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`, 'Cache-Control': path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'" });
+      if (method === 'HEAD') { response.end(); return; }
+      createReadStream(file).pipe(response);
+      return;
+    }
+
+    const origin = request.headers.origin;
+    if (method === 'POST' && origin && new URL(origin).host !== request.headers.host) throw new RequestError(403, 'This request must come from the app origin.');
+    const incoming = (request.headers.cookie ?? '').match(/(?:^|;\s*)investigator_session=([^;]+)/)?.[1];
+    const owner = incoming && uuid.test(incoming) ? incoming : randomUUID();
+    if (owner !== incoming) {
+      const secure = request.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+      response.setHeader('Set-Cookie', `investigator_session=${owner}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800${secure}`);
+    }
+
+    if (method === 'GET' && path === '/api/config') {
+      json(response, 200, { cases, liveAI: Boolean(options.model), githubRepo: options.github?.name ?? null, githubWrites: Boolean(options.githubWrites) });
+      return;
+    }
+    if (method === 'POST' && path === '/api/runs') {
+      const parsed = NewRun.safeParse(await readJson(request));
+      if (!parsed.success) throw new RequestError(400, 'Choose a mode and enter a valid issue number.');
+      const { mode, issue } = parsed.data;
+      if (mode !== 'github' && !cases.some(sample => sample.issue === issue)) throw new RequestError(404, 'Choose one of the sample issues.');
+      if (mode !== 'replay' && !options.model) throw new RequestError(503, 'Configure OpenAI or Ollama to enable live AI.');
+      if (mode === 'github' && !options.github) throw new RequestError(503, 'Configure a dedicated GitHub repository first.');
+      if (active.size >= 6 || [...active.values()].some(run => run.owner === owner)) throw new RequestError(429, 'An investigation is already running or the server is busy.');
+      const bucket = mode === 'replay' ? 'replay' : 'live';
+      const now = Date.now();
+      starts[bucket] = starts[bucket].filter(time => now - time < 600000);
+      if (starts[bucket].length >= (bucket === 'live' ? 16 : 75)) throw new RequestError(429, 'The demo has reached its run limit. Try again in a few minutes.');
+      starts[bucket].push(now);
+      const run = store.create(owner, issue, mode);
+      start(run, owner);
+      json(response, 202, store.get(run.id, owner));
+      return;
+    }
+    const match = /^\/api\/runs\/([a-f\d-]+)(?:\/(events|stop|decision))?$/.exec(path);
+    if (!match || !uuid.test(match[1])) throw new RequestError(404, 'Endpoint unavailable.');
+    const [, id, action] = match;
+    const run = store.get(id, owner);
+    if (!run) throw new RequestError(404, 'Investigation unavailable in this session.');
+
+    if (method === 'GET' && !action) { json(response, 200, run); return; }
+    if (method === 'GET' && action === 'events') { stream(response, id, owner); return; }
+    if (method === 'POST' && action === 'stop') {
+      const stopped = store.change(id, owner, ['queued', 'running'], current => {
+        current.status = 'cancelled';
+        store.event(current, { kind: 'system', title: 'Investigation stopped', detail: 'You stopped this run. Start again to investigate from the beginning.' });
+      });
+      if (!stopped) throw new RequestError(409, 'This run is no longer in progress.');
+      active.get(id)?.controller.abort();
+      json(response, 200, stopped);
+      return;
+    }
+    if (method === 'POST' && action === 'decision') {
+      const parsed = Decision.safeParse(await readJson(request));
+      if (!parsed.success) throw new RequestError(400, 'Send a valid proposal revision and review decision.');
+      const { decision, revision } = parsed.data;
+      if (run.proposal?.revision !== revision || run.status !== 'review') throw new RequestError(409, 'This proposal is no longer awaiting a decision.');
+      if (decision === 'reject') {
+        const rejected = store.change(id, owner, ['review'], current => {
+          current.status = 'rejected';
+          store.event(current, { kind: 'action', title: 'Proposal rejected', detail: 'The reviewer declined the proposed action.' });
+        });
+        if (!rejected) throw new RequestError(409, 'Another decision was recorded first.');
+        json(response, 200, rejected);
+        return;
+      }
+      if (run.mode === 'github' && (!options.github || !options.githubWrites)) throw new RequestError(403, 'GitHub writes are disabled for this demo.');
+      const applying = store.change(id, owner, ['review'], current => {
+        current.status = 'applying';
+        store.event(current, { kind: 'action', title: 'Proposal approved', detail: run.proposal!.label });
+      });
+      if (!applying) throw new RequestError(409, 'Another decision was recorded first.');
+      try {
+        const recorded = run.mode === 'github' ? await options.github!.applyLabel(run.issue, run.proposal.label) : { label: run.proposal.label, url: null, at: new Date().toISOString() };
+        const completed = store.change(id, owner, ['applying'], current => {
+          current.status = 'applied'; current.action = recorded;
+          store.event(current, { kind: 'action', title: run.mode === 'github' ? 'GitHub label applied' : 'Demo label applied', detail: recorded.label });
+        });
+        json(response, 200, completed);
+      } catch (error) {
+        store.change(id, owner, ['applying'], current => {
+          current.status = 'review';
+          store.event(current, { kind: 'error', title: 'GitHub write needs attention', detail: error instanceof Error ? error.message : 'The label could not be confirmed.' });
+        });
+        throw new RequestError(502, 'The GitHub label write could not be confirmed. Review the latest state and retry approval.');
+      }
+      return;
+    }
+    throw new RequestError(405, 'Method is unavailable.');
+  }
+
+  const server = createServer((request, response) => {
+    void handle(request, response).catch(error => {
+      if (response.headersSent) { response.end(); return; }
+      if (!(error instanceof RequestError)) console.error(error instanceof Error ? error.message : 'Server error');
+      json(response, error instanceof RequestError ? error.status : 500, { error: error instanceof RequestError ? error.message : 'The request could not be completed.' });
+    });
+  });
+
+  async function close() {
+    for (const response of sse) response.end();
+    for (const run of active.values()) run.controller.abort();
+    await new Promise<void>(done => server.close(() => done()));
+    while (active.size) await new Promise(done => setTimeout(done, 10));
+    store.close();
+  }
+
+  return { server, close };
+}
