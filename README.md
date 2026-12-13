@@ -36,6 +36,27 @@ Start with **#101**. Under **Evidence**, expand **PR #58 in v2.6.0**. Then inves
 
 Use **Copy brief** to hand off the suggested priority, manual checks, and up to three files from cited pull requests. Incomplete reports get follow-up questions instead. The draft reply is separate so you can edit it before posting. In replay, **Approve label** only changes the local demo.
 
+### Explore the evidence and ask follow-up questions
+
+1. Open **Evidence graph** on #101. Select the earlier issue, the merged PR, or the release check to inspect the underlying record. Suggested files come from cited PRs. They are leads for a developer to investigate.
+2. Select **Ask about this** to prepare a question about the selected record, or open **Ask IssueLens** and type your own. Try “Which files should I inspect?” and click a citation in the answer to return to the graph.
+3. Return to **Review** to approve or reject the label. Neither the graph nor chat can change a GitHub issue.
+
+![Interactive evidence graph for the CSV export issue with the release check selected](issuelens-graph.png)
+
+### Analyze a pasted bug report
+
+Choose **Custom issue** in the issue queue. Paste 8–3,000 characters and optionally add a title. For example, try this report.
+
+> On v3.1.0 I opened an invoice and clicked Download PDF. The browser showed a blank page. I expected a PDF with all 12 invoice items.
+
+Click **Analyze report**. Local checks look for a version, steps, an observed symptom and an expected result using simple patterns. Enable **Use live AI** before submitting to ask the configured model for an assessment, suggested priority and manual checks or questions. **Edit report** lets you add missing details and run it again.
+
+Custom reports use only the submitted text. They do not search a repository or support label approval. Their graph separates the report from the assessment and suggested next steps.
+
+> [!NOTE]
+> Reports and conversations are saved with the run in SQLite. Remove sensitive information first. Replay and local checks use keyword-based answers. Live chat sends the question, evidence, brief and up to three recent exchanges to the configured model. Each run supports 20 questions. If a model fails or cites an unknown source, IssueLens labels the fallback as local. Valid source IDs alone do not guarantee a correct interpretation.
+
 ## Connect a model
 
 Copy [`.env.example`](.env.example) to `.env` in the project root. Choose one provider, restart the app, then select **Live AI · sample records**. The model now chooses which tools to call against the same sample data. Its conclusions can vary.
@@ -71,6 +92,8 @@ Approval applies the exact proposed label to the selected issue. The server reje
 </details>
 
 ## How it works
+
+Repository investigations follow the workflow below. Pasted reports use a separate analysis step without repository tools.
 
 ```mermaid
 flowchart TD
