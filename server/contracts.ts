@@ -1,3 +1,4 @@
+import { validRepository } from './github-target.ts';
 import { z } from 'zod';
 
 export const labels = {
@@ -18,7 +19,8 @@ export const Report = z.object({
 }).strict();
 export type Report = z.infer<typeof Report>;
 export const NewRun = z.union([
-  z.object({ mode: Mode.exclude(['custom']), issue: IssueNumber }).strict(),
+  z.object({ mode: Mode.exclude(['custom', 'github']), issue: IssueNumber }).strict(),
+  z.object({ mode: z.literal('github'), issue: IssueNumber, repository: z.string().refine(validRepository).optional(), localChecks: z.boolean().optional() }).strict(),
   z.object({ mode: z.literal('custom'), report: Report }).strict(),
 ]);
 export const Question = z.object({ question: z.string().trim().min(2).max(500) }).strict();
@@ -60,10 +62,13 @@ export type Proposal = Resolution & { revision: string; label: string; evidence:
 export type Status = 'queued' | 'running' | 'review' | 'complete' | 'applying' | 'applied' | 'rejected' | 'cancelled' | 'failed';
 export type Timeline = { kind: 'system' | 'tool' | 'result' | 'model' | 'review' | 'action' | 'error'; title: string; detail: string; at: string; ms?: number; tokens?: number };
 export type Run = {
+  repository?: string; localChecks?: boolean; writable?: boolean;
   report?: Report; chat?: Exchange[]; analysisFallback?: boolean;
   id: string; issue: number; mode: Mode; status: Status; createdAt: string; updatedAt: string;
   proposal: Proposal | null; events: Timeline[]; action: { label: string; url: string | null; at: string } | null;
 };
+
+export type RecentRun = Pick<Run, 'id' | 'mode' | 'status' | 'issue' | 'updatedAt' | 'repository'> & { title: string };
 
 export const ToolInput = {
   read_issue: z.object({ issue: IssueNumber }).strict(),

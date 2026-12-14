@@ -1,3 +1,4 @@
+import { validRepository } from './github-target.ts';
 import { z } from 'zod';
 import { IssueRecord, PullRecord, ComparisonRecord } from './contracts.ts';
 import type { Comparison, Issue, Pull } from './contracts.ts';
@@ -48,7 +49,7 @@ export class GitHubRepository implements Repository {
   private readonly request: typeof fetch;
 
   constructor(name: string, token: string, request: typeof fetch = fetch) {
-    if (!/^[a-z\d][a-z\d-]{0,38}\/[\w.-]{1,100}$/i.test(name) || name.endsWith('/.') || name.endsWith('/..')) throw new Error('GITHUB_REPO must use owner/name format.');
+    if (!validRepository(name)) throw new Error('GITHUB_REPO must use owner/name format.');
     this.name = name;
     this.token = token;
     this.request = request;
@@ -63,7 +64,12 @@ export class GitHubRepository implements Repository {
         ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'error',
+    }).catch(error => {
+      signal?.throwIfAborted();
+      if (body) throw error;
+      throw new Error('Could not reach GitHub. Check the network and repository name, or paste the report as a custom issue.');
     });
+    if (response.status === 403 || response.status === 429) throw new Error('GitHub denied access or reached its request limit. Check permissions or retry later.');
     if (!response.ok) throw new Error(`GitHub request failed (${response.status}).`);
     return response.json();
   }
@@ -76,7 +82,12 @@ export class GitHubRepository implements Repository {
   }
 
   async issue(number: number, signal?: AbortSignal) {
-    return this.issueRecord(RawIssue.parse(await this.api(`${this.base}/issues/${number}`, signal)));
+    try {
+      return this.issueRecord(RawIssue.parse(await this.api(`${this.base}/issues/${number}`, signal)));
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('(404)')) throw new Error('Issue unavailable. Check the issue URL and repository permissions.');
+      throw error;
+    }
   }
 
   async search(query: string, signal?: AbortSignal) {

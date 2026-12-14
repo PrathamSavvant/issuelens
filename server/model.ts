@@ -9,10 +9,11 @@ type OpenAIToolCall = { id: string; type: 'function'; function: { name: string; 
 type ModelTurn = { calls: OpenAIToolCall[]; tokens: number };
 type ReviewTurn = { review: z.infer<typeof Review>; tokens: number };
 
+type DraftOptions = { verdicts: Resolution['verdict'][]; sourceIds: string[]; finishOnly?: boolean };
 export interface Model {
   structured?(task: 'analyze_report' | 'answer_question', messages: Message[], schema: z.ZodType, signal: AbortSignal): Promise<{ value: unknown; tokens: number }>;
   brief?(messages: Message[], schema: z.ZodType, signal: AbortSignal): Promise<{ value: unknown; tokens: number }>;
-  next(messages: Message[], issue: number, signal: AbortSignal, draft?: { verdicts: Resolution['verdict'][]; sourceIds: string[] }): Promise<ModelTurn>;
+  next(messages: Message[], issue: number, signal: AbortSignal, draft?: DraftOptions): Promise<ModelTurn>;
   review(candidate: Resolution, evidence: Evidence[], signal: AbortSignal): Promise<ReviewTurn>;
 }
 
@@ -44,11 +45,12 @@ function functionTool(name: string, description: string, schema: z.ZodType) {
 
 const functions = (Object.keys(ToolInput) as ToolName[]).map(name => functionTool(name, toolDescriptions[name], ToolInput[name]));
 
-function draftSchema(draft?: { verdicts: Resolution['verdict'][]; sourceIds: string[] }) {
+function draftSchema(draft?: DraftOptions) {
   return draft?.sourceIds.length ? DraftSchema.extend({ verdict: z.enum(draft.verdicts), sources: z.array(z.enum(draft.sourceIds)).min(1).max(6) }) : DraftSchema;
 }
 
-function investigationTools(draft?: { verdicts: Resolution['verdict'][]; sourceIds: string[] }) {
+function investigationTools(draft?: DraftOptions) {
+  if (draft?.finishOnly) return [functionTool('submit_triage', toolDescriptions.submit_triage, draftSchema(draft))];
   return functions.map(tool => tool.function.name === 'submit_triage' ? functionTool('submit_triage', toolDescriptions.submit_triage, draftSchema(draft)) : tool);
 }
 const ModelResponse = z.object({
@@ -89,7 +91,7 @@ export class OpenAIModel implements Model {
     return { value: JSON.parse(call.arguments), tokens: result.tokens };
   }
 
-  async next(messages: Message[], _issue: number, signal: AbortSignal, draft?: { verdicts: Resolution['verdict'][]; sourceIds: string[] }) {
+  async next(messages: Message[], _issue: number, signal: AbortSignal, draft?: DraftOptions) {
     return this.request(messages, investigationTools(draft), signal);
   }
 
@@ -150,13 +152,13 @@ export class OllamaModel implements Model {
     return this.brief(messages, schema, signal);
   }
 
-  async next(messages: Message[], issue: number, signal: AbortSignal, draft?: { verdicts: Resolution['verdict'][]; sourceIds: string[] }): Promise<ModelTurn> {
+  async next(messages: Message[], issue: number, signal: AbortSignal, draft?: DraftOptions): Promise<ModelTurn> {
     const previousCall = messages.at(-2);
     const previousResult = messages.at(-1);
-    if (draft?.sourceIds.length && previousCall?.role === 'assistant' && previousResult?.role === 'tool' &&
-      previousCall.tool_calls[0]?.function.name === 'submit_triage' && Object.hasOwn(JSON.parse(previousResult.content), 'error')) {
+    if (draft?.sourceIds.length && (draft.finishOnly || (previousCall?.role === 'assistant' && previousResult?.role === 'tool' &&
+      previousCall.tool_calls[0]?.function.name === 'submit_triage' && Object.hasOwn(JSON.parse(previousResult.content), 'error')))) {
       const result = await this.request([...messages, { role: 'user', content:
-        `Correct the rejected draft for issue:${issue}. Produce the requested JSON. Cite issue:${issue} and the specific records supporting your decision. Allowed verdicts: ${draft.verdicts.join(', ')}.` }], { format: z.toJSONSchema(draftSchema(draft)) }, signal);
+        `${draft.finishOnly ? 'Finish the investigation' : 'Correct the rejected draft'} for issue:${issue}. Produce the requested JSON. Cite issue:${issue} and the specific records supporting your decision. Allowed verdicts: ${draft.verdicts.join(', ')}.` }], { format: z.toJSONSchema(draftSchema(draft)) }, signal);
       return { calls: [{ id: crypto.randomUUID(), type: 'function', function: { name: 'submit_triage', arguments: result.content } }], tokens: result.tokens };
     }
     const tools = investigationTools(draft).map(({ type, function: { strict: _strict, ...definition } }) => ({ type, function: definition }));

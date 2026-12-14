@@ -1,11 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { Mode, Report, Run, Status, Timeline } from './contracts.ts';
+import type { Mode, RecentRun, Report, Run, Status, Timeline } from './contracts.ts';
 
 export function createStore(filename: string) {
   const db = new DatabaseSync(filename);
   db.exec(`PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);`);
+    CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS runs_owner_updated ON runs(owner, json_extract(body, '$.updatedAt') DESC);`);
   const read = db.prepare('SELECT body FROM runs WHERE id = ? AND owner = ?');
   const insert = db.prepare('INSERT INTO runs (id, owner, status, body) VALUES (?, ?, ?, ?)');
   const update = db.prepare('UPDATE runs SET status = ?, body = ? WHERE id = ? AND owner = ? AND status = ?');
@@ -26,12 +27,25 @@ export function createStore(filename: string) {
 
   function event(run: Run, item: Omit<Timeline, 'at'>) { run.events.push({ ...item, at: new Date().toISOString() }); }
 
-  function create(owner: string, issue: number, mode: Mode, report?: Report): Run {
+  function create(owner: string, issue: number, mode: Mode, report?: Report, github?: Pick<Run, 'repository' | 'localChecks' | 'writable'>): Run {
     const now = new Date().toISOString();
     const run: Run = { id: randomUUID(), issue, mode, status: 'queued', createdAt: now, updatedAt: now, events: [], proposal: null, action: null };
+    if (github) Object.assign(run, github);
     if (report) run.report = report;
     insert.run(run.id, owner, run.status, JSON.stringify(run));
     return run;
+  }
+
+  function recent(owner: string): RecentRun[] {
+    const cutoff = new Date(Date.now() - 7 * 86400000).toISOString();
+    return db.prepare(`SELECT body FROM runs WHERE owner = ? AND json_extract(body, '$.updatedAt') >= ?
+      ORDER BY json_extract(body, '$.updatedAt') DESC, rowid DESC LIMIT 20`).all(owner, cutoff).map(row => {
+        const run = JSON.parse(String(row.body)) as Run;
+        const { id, issue, mode, repository, status, updatedAt } = run;
+        const source = run.proposal?.evidence.find(e => 'state' in e && e.number === issue);
+        const title = run.report?.title || source?.title || (run.report ? 'Custom report' : 'Issue #' + issue);
+        return { id, issue, mode, repository, status, updatedAt, title };
+      });
   }
 
   function recover() {
@@ -48,5 +62,5 @@ export function createStore(filename: string) {
     db.prepare("DELETE FROM runs WHERE status NOT IN ('queued', 'running', 'applying') AND json_extract(body, '$.updatedAt') < ?").run(new Date(Date.now() - 7 * 86400000).toISOString());
   }
 
-  return { get, create, change, event, recover, close: () => db.close() };
+  return { get, recent, create, change, event, recover, close: () => db.close() };
 }

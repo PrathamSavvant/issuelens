@@ -28,7 +28,7 @@ function validateDraft(value: unknown, evidence: Map<string, Evidence>, issue: n
   const original = evidence.get(`issue:${issue}`);
   if (!cited.every(item => item !== undefined) || !draft.sources.includes(`issue:${issue}`) || !original || !('body' in original)) throw new Error('Cite the selected issue and only source IDs returned by the tools.');
   if (draft.verdict !== 'needs_info' && !hasSpecificSymptom(original.body)) throw new Error('The selected report lacks concrete symptom details. Use needs_info and ask a specific follow-up.');
-  const related = cited.some(item => item?.id.startsWith('issue:') && item.id !== `issue:${issue}`);
+  const related = cited.some(item => 'state' in item && item.number < issue);
   const verified = cited.some(item => fixInReportedRelease(original, item) && item && 'pull' in item && draft.sources.includes(`pr:${item.pull}`));
   if (draft.verdict === 'duplicate' && !related) throw new Error('A duplicate needs a cited earlier issue with a matching symptom.');
   if (draft.verdict === 'duplicate' && [...evidence.values()].some(item => fixInReportedRelease(original, item))) throw new Error('The reported release already contains a fix. Use regression if the prior report matches and cite its issue, PR, and release comparison. Use needs_info if the connection is uncertain.');
@@ -65,6 +65,7 @@ export async function investigate(options: {
   const messages: Message[] = [{ role: 'system', content: investigatorPrompt }, { role: 'user', content: `Investigate repository issue #${issue}.` }];
   let turns = 0;
   let reviewed = 0;
+  let staleSearches = 0;
 
   async function collect() {
     while (turns < maxTurns) {
@@ -78,7 +79,14 @@ export async function investigate(options: {
         else if ([...evidence.values()].some(item => fixInReportedRelease(original, item))) verdicts = ['regression', 'needs_info', 'new_issue'];
         else verdicts = ['needs_info', 'duplicate', 'new_issue'];
       }
-      const turn = await model.next(messages, issue, signal, { verdicts, sourceIds: [...evidence.keys()] });
+      const finishOnly = !!original && (staleSearches >= 2 || turns >= maxTurns - 1);
+      if (finishOnly) {
+        if (![...evidence.values()].some(item => 'state' in item && item.number < issue)) {
+          verdicts = verdicts.filter(v => v !== 'duplicate' && v !== 'regression');
+        }
+        messages.push({ role: 'user', content: 'Stop searching now. Submit a draft using only retrieved sources. Missing matches do not prove a new defect. If uncertain use needs_info and ask a concrete follow-up question.' });
+      }
+      const turn = await model.next(messages, issue, signal, { verdicts, sourceIds: [...evidence.keys()], finishOnly });
       signal.throwIfAborted();
       emit({ kind: 'model', title: replay ? 'Replay selected next step' : 'Model selected next step',
         detail: `Investigation step ${turns} of ${maxTurns}`, ms: Math.round(performance.now() - start), ...(replay ? {} : { tokens: turn.tokens }) });
@@ -100,6 +108,7 @@ export async function investigate(options: {
             reply({ draft_accepted_for_evidence_review: true });
             continue;
           }
+          if (finishOnly) throw new Error('Submit the best supported draft with the existing evidence.');
           const readTool = readTools.find(tool => tool === name);
           if (!readTool) throw new Error('This tool is unavailable.');
           const data = ToolInput[readTool].parse(args);
@@ -108,7 +117,13 @@ export async function investigate(options: {
           const result = await tools.call(readTool, data);
           signal.throwIfAborted();
           const records = Array.isArray(result) ? result : [result];
+          const before = evidence.size;
           for (const record of records) evidence.set(record.id, record);
+          if (evidence.size > before) staleSearches = 0;
+          else if (readTool === 'search_issues') staleSearches++;
+          if (staleSearches === 2 && readTool === 'search_issues') {
+            emit({ kind: 'system', title: 'Search complete', detail: 'Two searches added no new evidence. Preparing a draft from the records already found.' });
+          }
           emit({ kind: 'result', title: records.length ? `${records.length} ${records.length === 1 ? 'record' : 'records'} returned` : 'No matching records',
             detail: records.map(record => 'detail' in record ? record.detail : `#${record.number} ${record.title}`).join(' · ').slice(0, 380) || 'The agent can try another query.',
             ms: Math.round(performance.now() - toolStart) });

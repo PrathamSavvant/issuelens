@@ -4,12 +4,13 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { Decision, NewRun, Question } from './contracts.ts';
-import type { Run, Timeline } from './contracts.ts';
+import type { Issue, Run, Timeline } from './contracts.ts';
 import { analyzeReport, answerQuestion, usesAI } from './assistant.ts';
 import { cases } from './fixtures.ts';
 import { investigate, runTimeoutMs } from './investigate.ts';
 import { OllamaModel, OpenAIModel, replayModel } from './model.ts';
 import type { Model } from './model.ts';
+import type { Repository } from './repository.ts';
 import { GitHubRepository, sampleRepository } from './repository.ts';
 import { createStore } from './store.ts';
 
@@ -65,24 +66,42 @@ export function createApp(options: Options) {
   const staticRoot = resolve(options.staticRoot ?? 'dist');
   const sse = new Set<ServerResponse>();
 
-  function start(run: Run, owner: string) {
+  function start(run: Run, owner: string, github?: GitHubRepository) {
     const controller = new AbortController();
     active.set(run.id, { owner, controller });
     const replay = run.mode === 'replay';
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(runTimeoutMs)]);
-    const repository = run.mode === 'github' ? options.github! : sampleRepository;
     store.change(run.id, owner, ['queued'], current => {
       current.status = 'running';
-      store.event(current, { kind: 'system', title: 'Investigation started', detail: run.report ? 'Standalone report. No repository connection.' : `Issue #${run.issue} · ${replay ? 'Deterministic demo replay' : run.mode === 'github' ? 'Live AI on GitHub' : 'Live AI on sample records'}` });
+      store.event(current, { kind: 'system', title: 'Investigation started', detail: run.report ? 'Standalone report. No repository connection.' : `Issue #${run.issue} · ${replay ? 'Deterministic demo replay' : run.mode === 'github' ? (run.localChecks ? 'Local checks on GitHub' : 'Live AI on GitHub') + ' · ' + run.repository : 'Live AI on sample records'}` });
     });
     const emit = (item: Omit<Timeline, 'at'>) => { store.change(run.id, owner, ['running'], current => store.event(current, item)); };
-    const task = run.report ? analyzeReport(run.report, options.model, signal, emit)
-      : investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!, emit })
-        .then(proposal => ({ proposal, fallback: false }));
+    async function processIssue() {
+      if (run.report) return analyzeReport(run.report, options.model, signal, emit);
+      let repository: Repository = sampleRepository;
+      if (github) {
+        // Confirm access before waiting on a model. Reuse this exact snapshot throughout the run.
+        emit({ kind: 'system', title: 'Connecting to GitHub', detail: github.name + '#' + run.issue });
+        const source: Issue = await github.issue(run.issue, signal);
+        signal.throwIfAborted();
+        emit({ kind: 'result', title: 'Issue loaded', detail: source.title });
+        if (run.localChecks) {
+          const result = await analyzeReport({ title: source.title, body: source.body, live: false }, undefined, signal, emit);
+          return { ...result, proposal: { ...result.proposal, sources: [source.id], evidence: [source] } };
+        }
+        repository = {
+          issue: async (number, abort) => number === source.number ? source : github.issue(number, abort),
+          search: github.search.bind(github), release: github.release.bind(github), pull: github.pull.bind(github),
+        };
+      }
+      const proposal = await investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!, emit });
+      return { proposal, fallback: false };
+    }
+    const task = processIssue();
     void task.then(({ proposal, fallback }) => {
       store.change(run.id, owner, ['running'], current => {
         current.proposal = proposal;
-        if (run.report) {
+        if (run.report || run.localChecks) {
           current.status = 'complete';
           current.analysisFallback = fallback;
           store.event(current, { kind: 'review', title: 'Report ready', detail: 'Review your brief or ask a follow-up. No GitHub action is available.' });
@@ -149,24 +168,40 @@ export function createApp(options: Options) {
       json(response, 200, { cases, liveAI: Boolean(options.model), githubRepo: options.github?.name ?? null, githubWrites: Boolean(options.githubWrites) });
       return;
     }
+    if (method === 'GET' && path === '/api/runs') {
+      json(response, 200, store.recent(owner));
+      return;
+    }
     if (method === 'POST' && path === '/api/runs') {
       const parsed = NewRun.safeParse(await readJson(request));
       if (!parsed.success) throw new RequestError(400, 'Provide a valid issue number or a report of 8 to 3,000 characters.');
       const { mode } = parsed.data;
       const report = parsed.data.mode === 'custom' ? parsed.data.report : undefined;
       const issue = parsed.data.mode === 'custom' ? 0 : parsed.data.issue;
-      const live = report ? report.live : mode !== 'replay';
+      let github: GitHubRepository | undefined;
+      const localChecks = parsed.data.mode === 'github' && (parsed.data.localChecks ?? !options.model);
+      if (parsed.data.mode === 'github') {
+        const target = parsed.data.repository || options.github?.name;
+        if (!target) throw new RequestError(400, 'Paste a full GitHub issue URL.');
+        if (options.github && options.github.name.toLowerCase() !== target.toLowerCase()) {
+          throw new RequestError(403, 'This server only accepts issues from its configured repository.');
+        }
+        // Arbitrary public URLs always use anonymous access, even with a token in the environment.
+        github = options.github ?? new GitHubRepository(target, '');
+      }
+      const live = report ? report.live : mode !== 'replay' && !localChecks;
       if (!report && mode !== 'github' && !cases.some(sample => sample.issue === issue)) throw new RequestError(404, 'Choose one of the sample issues.');
       if (live && !options.model) throw new RequestError(503, 'Configure OpenAI or Ollama to enable live AI.');
-      if (mode === 'github' && !options.github) throw new RequestError(503, 'Configure a dedicated GitHub repository first.');
       if (active.size >= 6 || [...active.values()].some(run => run.owner === owner)) throw new RequestError(429, 'An investigation is already running or the server is busy.');
-      const bucket = live ? 'live' : 'replay';
+      const bucket = live || github ? 'live' : 'replay';
       const now = Date.now();
       starts[bucket] = starts[bucket].filter(time => now - time < 600000);
       if (starts[bucket].length >= (bucket === 'live' ? 16 : 75)) throw new RequestError(429, 'The demo has reached its run limit. Try again in a few minutes.');
       starts[bucket].push(now);
-      const run = store.create(owner, issue, mode, report);
-      start(run, owner);
+      const run = store.create(owner, issue, mode, report, github ? {
+        repository: github.name, localChecks, writable: !localChecks && github === options.github && !!options.githubWrites,
+      } : undefined);
+      start(run, owner, github);
       json(response, 202, store.get(run.id, owner));
       return;
     }
@@ -227,7 +262,8 @@ export function createApp(options: Options) {
         json(response, 200, rejected);
         return;
       }
-      if (run.mode === 'github' && (!options.github || !options.githubWrites)) throw new RequestError(403, 'GitHub writes are disabled for this demo.');
+      if (run.mode === 'github' && (!run.writable || !options.githubWrites || !options.github ||
+          run.repository?.toLowerCase() !== options.github.name.toLowerCase())) throw new RequestError(403, 'GitHub writes are disabled for this demo.');
       const applying = store.change(id, owner, ['review'], current => {
         current.status = 'applying';
         store.event(current, { kind: 'action', title: 'Proposal approved', detail: run.proposal!.label });

@@ -76,7 +76,7 @@ export async function analyzeReport(report: Report, model: Model | undefined, si
   } };
 }
 
-export const usesAI = (run: Run) => run.mode === 'custom' ? !!run.report?.live : run.mode !== 'replay';
+export const usesAI = (run: Run) => run.localChecks ? false : run.mode === 'custom' ? !!run.report?.live : run.mode !== 'replay';
 
 function localAnswer(run: Run, proposal: Proposal, question: string): Pick<Exchange, 'answer' | 'sources'> {
   const { evidence, brief, sources } = proposal;
