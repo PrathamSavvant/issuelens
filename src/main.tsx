@@ -31,8 +31,9 @@ import {
 } from 'lucide-react';
 import { githubTarget } from '../server/github-target.ts';
 import { downloadReport } from './report.ts';
+import { Dashboard, ActivityRail, Confidence } from './Insights.tsx';
 import { Explore } from './Explore.tsx';
-import type { DeveloperBrief, Exchange, Report, Mode, RecentRun, Run, Timeline } from '../server/contracts.ts';
+import type { DeveloperBrief, Exchange, Report, Mode, RecentRun, Run, TestPlan, Timeline } from '../server/contracts.ts';
 import { sampleReports } from '../server/sample-reports.ts';
 import './styles.css';
 
@@ -371,6 +372,7 @@ function App() {
             {custom ? <span>Standalone report</span> : activeRepo ? <span>{activeRepo.split('/')[0]} <em>/</em> <b>{activeRepo.split('/')[1]}</b></span> : <span>GitHub workspace</span>}
           </div>
           <span className="top-spacer" />
+          <Dashboard run={run} disabled={!config || requesting || running} load={() => api('/api/analytics')} open={id => void reopen(id)} />
           <button className="history-launch" disabled={!config || requesting || running} onClick={() => void showHistory()} aria-label="History" title="Recent investigations">
             <History size={16} /><span>History</span>
           </button>
@@ -559,7 +561,12 @@ function App() {
               <span>{run.events.at(-1)?.detail}</span>
               {mode === 'github' && githubAI && <button className="button secondary" onClick={() => { setGitHubAI(false); editReport(); }}>Switch to local checks</button>}
             </div>}
-            {(!custom || run) && <Explore key={run?.id} run={run} send={question => api<Exchange[]>(`/api/runs/${run!.id}/chat`, 'POST', { question })}>
+            {run && <ActivityRail key={'stages-' + run.id} run={run} />}
+            {(!custom || run) && <Explore key={run?.id} run={run} generate={async () => {
+              if (!run) return;
+              const testPlan = await api<TestPlan>('/api/runs/' + run.id + '/tests', 'POST', {});
+              setRun(current => current?.id === run.id ? { ...current, testPlan } : current);
+            }} send={question => api<Exchange[]>(`/api/runs/${run!.id}/chat`, 'POST', { question })}>
             <div className={`inspection-grid ${run ? 'has-run' : ''}`}>
               <div className="investigation-column">
                 {proposal?.brief && run && (
@@ -635,6 +642,7 @@ function App() {
                       {(custom || checksOnly) && proposal.verdict === 'new_issue' ? 'Ready to verify' : verdictNames[proposal.verdict]}
                     </span>
                     <p className="summary">{proposal.summary}</p>
+                    <Confidence run={run} />
                     <div className="evidence-list">
                       <h3>Evidence</h3>
                       {run.report && <p className="summary pasted-text">{run.report.body}</p>}

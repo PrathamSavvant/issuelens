@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ArrowUpRight, ChevronRight, CircleDot, ClipboardList, FileCode2, GitBranch, GitPullRequest, LoaderCircle, MessageSquare, Network, Send, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, CircleDot, ClipboardList, FileCode2, FlaskConical, GitBranch, GitPullRequest, LoaderCircle, MessageSquare, Network, Send, ShieldCheck } from 'lucide-react';
 import type { Exchange, Run } from '../server/contracts.ts';
 import './explore.css';
+import { TestCases } from './Insights.tsx';
 
 type Node = {
   id: string; parent?: string; kind: string; title: string; detail: string;
@@ -87,14 +88,14 @@ function Graph({ nodes, selected, select, ask }: { nodes: Node[]; selected: Node
   </section>;
 }
 
-export function Explore(props: { run: Run | null; children: ReactNode; send: (question: string) => Promise<Exchange[]> }) {
+export function Explore(props: { run: Run | null; generate: () => Promise<void>; children: ReactNode; send: (question: string) => Promise<Exchange[]> }) {
   return props.run?.proposal ? <Results {...props} run={props.run} /> : props.children;
 }
 
-function Results({ run, children, send }: {
-  run: Run; children: ReactNode; send: (question: string) => Promise<Exchange[]>;
+function Results({ run, children, send, generate }: {
+  run: Run; generate: () => Promise<void>; children: ReactNode; send: (question: string) => Promise<Exchange[]>;
 }) {
-  const [view, setView] = useState<'review' | 'graph' | 'chat'>('review');
+  const [view, setView] = useState<'review' | 'graph' | 'chat' | 'tests'>('review');
   const nodes = graphNodes(run);
   const [selection, setSelection] = useState('');
   const selected = nodes.find(node => node.id === selection) ?? nodes[0];
@@ -134,8 +135,10 @@ function Results({ run, children, send }: {
       <button aria-pressed={view === 'review'} onClick={() => setView('review')}><ShieldCheck size={16} />Review</button>
       <button aria-pressed={view === 'graph'} onClick={() => setView('graph')}><Network size={16} />Evidence graph</button>
       <button aria-pressed={view === 'chat'} onClick={() => setView('chat')}><MessageSquare size={16} />Ask IssueLens</button>
+      <button aria-pressed={view === 'tests'} onClick={() => setView('tests')}><FlaskConical size={16} />Test cases</button>
     </nav>
     <div hidden={view !== 'review'}>{children}</div>
+    <div hidden={view !== 'tests'}><TestCases run={run} generate={generate} inspect={inspect} /></div>
     {view === 'graph' && selected && <Graph nodes={nodes} selected={selected} select={setSelection} ask={askSelected} />}
     {view === 'chat' && <section className="issue-chat card" aria-label="Investigation chat">
       <div className="panel-heading">
