@@ -48,9 +48,29 @@ Use **Copy brief** to hand off the suggested priority, manual checks, and up to 
 
 ![Interactive evidence graph for the CSV export issue with the release check selected](issuelens-graph.png)
 
+### Follow the investigation and check its evidence
+
+The activity bar follows the investigation, evidence check, brief and reviewer decision. The trace shows the individual tool calls. Local checks and pasted reports follow a shorter path.
+
+Expand **Evidence confidence** on the review. A **Strong** regression finding requires an earlier report, a referenced merged PR and a positive comparison for a version in the selected report. **Moderate** means there is partial supporting evidence. **Limited** covers missing details, local fallback or a report without corroboration. This rule-based rating describes the evidence available. Confirm the cause by reproducing the behavior.
+
+### Plan regression tests
+
+Open **Test cases** after an investigation. Select **Generate AI tests** on a live run, **Show sample tests** in replay or **Prepare local tests** for a local review. Each case describes the setup, action and expected result. Its source opens in the evidence graph. If the report lacks details, answer the follow-up questions and investigate again.
+
+AI generation sends the selected report and evidence context to the configured model. The first request can take a few minutes. IssueLens validates source IDs and saves the plan with the run. Check the expected results before use. No tests are executed.
+
+### Explore repository analytics
+
+Investigate **#101** and **#102**, then open **Analytics**. Both cite **#41**, so it appears under recurring issues. Running #101 twice alone does not create a recurrence.
+
+The dashboard groups this browser session’s investigations by GitHub repository, sample records or pasted reports for seven calendar days in UTC. It counts attempts, findings, priority, review status and proposed tests. It covers issues you investigated here, without scanning the entire repository.
+
+![Session analytics for three sample investigations](issuelens-analytics.png)
+
 ### Save and reopen a review
 
-Use **Export report** to download a Markdown file with the findings, suggested checks, evidence, draft reply and label status. The export excludes chat history and the raw report body. Review the findings for sensitive details before sharing.
+Use **Export report** to download a Markdown file with the findings, evidence confidence, suggested checks, saved test cases, evidence, draft reply and label status. The export excludes chat history and the raw report body. Review the findings for sensitive details before sharing.
 
 **History** shows up to 20 investigations from the last seven days in the current browser session. Search by title, issue number or repository to reopen a run with its chat. The Windows demo uses a separate local database and can pick another port if 4174 is busy.
 
