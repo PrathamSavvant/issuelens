@@ -61,7 +61,10 @@ export type DeveloperBrief = {
 export type Proposal = Resolution & { revision: string; label: string; evidence: Evidence[]; brief?: DeveloperBrief };
 export type Status = 'queued' | 'running' | 'review' | 'complete' | 'applying' | 'applied' | 'rejected' | 'cancelled' | 'failed';
 export type Timeline = { kind: 'system' | 'tool' | 'result' | 'model' | 'review' | 'action' | 'error'; title: string; detail: string; at: string; ms?: number; tokens?: number };
+export type TestCase = { title: string; given: string; when: string; then: string; source: string };
+export type TestPlan = { engine: 'ai' | 'sample' | 'local'; cases: TestCase[] };
 export type Run = {
+  testPlan?: TestPlan;
   repository?: string; localChecks?: boolean; writable?: boolean;
   report?: Report; chat?: Exchange[]; analysisFallback?: boolean;
   id: string; issue: number; mode: Mode; status: Status; createdAt: string; updatedAt: string;

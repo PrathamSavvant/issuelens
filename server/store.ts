@@ -1,3 +1,4 @@
+import { summarize } from './insights.ts';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Mode, RecentRun, Report, Run, Status, Timeline } from './contracts.ts';
@@ -48,6 +49,17 @@ export function createStore(filename: string) {
       });
   }
 
+  function analytics(owner: string) {
+    const now = Date.now();
+    const since = new Date(now - 6 * 86400000).toISOString().slice(0, 10);
+    function* records() {
+      const rows = db.prepare(`SELECT body FROM runs WHERE owner = ? AND json_extract(body, '$.createdAt') >= ?
+        ORDER BY json_extract(body, '$.createdAt') DESC, rowid DESC`).iterate(owner, since);
+      for (const row of rows) yield JSON.parse(String(row.body)) as Run;
+    }
+    return summarize(records(), now);
+  }
+
   function recover() {
     const interrupted = db.prepare("SELECT id, owner FROM runs WHERE status IN ('queued', 'running', 'applying')").all();
     for (const row of interrupted) change(String(row.id), String(row.owner), ['queued', 'running', 'applying'], run => {
@@ -62,5 +74,5 @@ export function createStore(filename: string) {
     db.prepare("DELETE FROM runs WHERE status NOT IN ('queued', 'running', 'applying') AND json_extract(body, '$.updatedAt') < ?").run(new Date(Date.now() - 7 * 86400000).toISOString());
   }
 
-  return { get, recent, create, change, event, recover, close: () => db.close() };
+  return { get, recent, analytics, create, change, event, recover, close: () => db.close() };
 }

@@ -12,6 +12,7 @@ import { OllamaModel, OpenAIModel, replayModel } from './model.ts';
 import type { Model } from './model.ts';
 import type { Repository } from './repository.ts';
 import { GitHubRepository, sampleRepository } from './repository.ts';
+import { generatePlan } from './test-plan.ts';
 import { createStore } from './store.ts';
 
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i;
@@ -168,6 +169,10 @@ export function createApp(options: Options) {
       json(response, 200, { cases, liveAI: Boolean(options.model), githubRepo: options.github?.name ?? null, githubWrites: Boolean(options.githubWrites) });
       return;
     }
+    if (method === 'GET' && path === '/api/analytics') {
+      json(response, 200, store.analytics(owner));
+      return;
+    }
     if (method === 'GET' && path === '/api/runs') {
       json(response, 200, store.recent(owner));
       return;
@@ -205,7 +210,7 @@ export function createApp(options: Options) {
       json(response, 202, store.get(run.id, owner));
       return;
     }
-    const match = /^\/api\/runs\/([a-f\d-]+)(?:\/(events|stop|decision|chat))?$/.exec(path);
+    const match = /^\/api\/runs\/([a-f\d-]+)(?:\/(events|stop|decision|chat|tests))?$/.exec(path);
     if (!match || !uuid.test(match[1])) throw new RequestError(404, 'Endpoint unavailable.');
     const [, id, action] = match;
     const run = store.get(id, owner);
@@ -223,21 +228,40 @@ export function createApp(options: Options) {
       json(response, 200, stopped);
       return;
     }
-    if (method === 'POST' && action === 'chat') {
-      const parsed = Question.safeParse(await readJson(request));
-      if (!parsed.success) throw new RequestError(400, 'Ask a question of 2 to 500 characters.');
+    if (method === 'POST' && (action === 'chat' || action === 'tests')) {
+      const isPlan = action === 'tests';
+      const input = await readJson(request);
+      const parsed = isPlan ? null : Question.safeParse(input);
+      if (parsed && !parsed.success) throw new RequestError(400, 'Ask a question of 2 to 500 characters.');
+      if (isPlan && (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length)) {
+        throw new RequestError(400, 'Test cases are generated from saved findings only.');
+      }
       if (!run.proposal || run.status === 'applying') throw new RequestError(409, 'Wait for a completed investigation.');
-      if ((run.chat?.length ?? 0) >= 20) throw new RequestError(429, 'This discussion reached 20 questions. Start another investigation to continue.');
+      if (isPlan && run.testPlan) { json(response, 200, run.testPlan); return; }
+      if (isPlan && run.proposal.verdict === 'needs_info') throw new RequestError(409, 'Collect reproduction details first.');
+      if (!isPlan && (run.chat?.length ?? 0) >= 20) throw new RequestError(429, 'This discussion reached 20 questions. Start another investigation to continue.');
       if (active.has(id) || active.size >= 6) throw new RequestError(429, 'A request is already running. Try again shortly.');
       if (usesAI(run)) {
         const now = Date.now();
         questions = questions.filter(time => now - time < 600000);
-        if (questions.length >= 60) throw new RequestError(429, 'AI chat is busy. Try again in a few minutes.');
+        if (questions.length >= 60) throw new RequestError(429, 'AI requests are busy. Try again in a few minutes.');
         questions.push(now);
       }
       const controller = new AbortController();
       active.set(id, { owner, controller });
       try {
+        if (!parsed) {
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
+          const plan = await generatePlan(run, options.model, signal).catch(() => {
+            throw new RequestError(502, 'Could not generate valid test cases. Check the model connection and try again.');
+          });
+          const saved = store.change(id, owner, ['complete', 'review', 'applied', 'rejected', 'applying'], current => {
+            current.testPlan = plan;
+          });
+          if (!saved) throw new RequestError(409, 'Refresh the investigation and try again.');
+          json(response, 200, plan);
+          return;
+        }
         const turn = await answerQuestion(run, parsed.data.question, options.model, controller.signal);
         const saved = store.change(id, owner, ['complete', 'review', 'applied', 'rejected', 'applying'], current => {
           (current.chat ??= []).push(turn);

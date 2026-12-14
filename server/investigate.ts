@@ -148,6 +148,7 @@ export async function investigate(options: {
   }
 
   async function critique(state: typeof RunGraph.State) {
+    emit({ kind: 'system', title: 'Checking evidence', detail: 'Checking the proposed verdict against the cited records.' });
     const candidate = state.proposal;
     if (!candidate) throw new Error('No draft was available to review.');
     signal.throwIfAborted();

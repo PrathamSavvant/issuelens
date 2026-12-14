@@ -11,7 +11,7 @@ type ReviewTurn = { review: z.infer<typeof Review>; tokens: number };
 
 type DraftOptions = { verdicts: Resolution['verdict'][]; sourceIds: string[]; finishOnly?: boolean };
 export interface Model {
-  structured?(task: 'analyze_report' | 'answer_question', messages: Message[], schema: z.ZodType, signal: AbortSignal): Promise<{ value: unknown; tokens: number }>;
+  structured?(task: 'analyze_report' | 'answer_question' | 'generate_tests', messages: Message[], schema: z.ZodType, signal: AbortSignal): Promise<{ value: unknown; tokens: number }>;
   brief?(messages: Message[], schema: z.ZodType, signal: AbortSignal): Promise<{ value: unknown; tokens: number }>;
   next(messages: Message[], issue: number, signal: AbortSignal, draft?: DraftOptions): Promise<ModelTurn>;
   review(candidate: Resolution, evidence: Evidence[], signal: AbortSignal): Promise<ReviewTurn>;
@@ -84,7 +84,7 @@ export class OpenAIModel implements Model {
     return { value: JSON.parse(calls[0].function.arguments), tokens };
   }
 
-  async structured(task: 'analyze_report' | 'answer_question', messages: Message[], schema: z.ZodType, signal: AbortSignal) {
+  async structured(task: 'analyze_report' | 'answer_question' | 'generate_tests', messages: Message[], schema: z.ZodType, signal: AbortSignal) {
     const result = await this.request(messages, [functionTool(task, 'Return only the requested report analysis or cited answer.', schema)], signal);
     const call = result.calls[0]?.function;
     if (call?.name !== task) throw new Error('Missing response');
@@ -121,7 +121,7 @@ export class OllamaModel implements Model {
     this.model = model;
   }
 
-  private async request(messages: Message[], options: { tools: unknown[] } | { format: unknown }, signal: AbortSignal) {
+  private async request(messages: Message[], options: { tools: unknown[] } | { format: unknown }, signal: AbortSignal, timeoutMs?: number) {
     const names = new Map<string, string>();
     const input = messages.map(message => {
       if (message.role === 'tool') return { role: 'tool', content: message.content, tool_name: names.get(message.tool_call_id) };
@@ -137,7 +137,7 @@ export class OllamaModel implements Model {
       body: JSON.stringify({ model: this.model, messages: input, stream: false, think: false,
         options: { temperature: 0, num_ctx: 8192, num_predict: 550 }, ...options }),
       // A first request (including standalone analysis) may need a cold model load.
-      signal: AbortSignal.any([signal, AbortSignal.timeout(messages.length === 2 ? 115000 : 55000)]) });
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs ?? (messages.length === 2 ? 115000 : 55000))]) });
     if (!response.ok) throw new Error(`Ollama request failed (${response.status}). Check the server and installed model.`);
     const payload = OllamaResponse.parse(await response.json());
     return { ...payload.message, tokens: payload.prompt_eval_count + payload.eval_count };
@@ -148,8 +148,10 @@ export class OllamaModel implements Model {
     return { value: JSON.parse(result.content), tokens: result.tokens };
   }
 
-  async structured(_task: 'analyze_report' | 'answer_question', messages: Message[], schema: z.ZodType, signal: AbortSignal) {
-    return this.brief(messages, schema, signal);
+  async structured(task: 'analyze_report' | 'answer_question' | 'generate_tests', messages: Message[], schema: z.ZodType, signal: AbortSignal) {
+    if (task !== 'generate_tests') return this.brief(messages, schema, signal);
+    const result = await this.request(messages, { format: z.toJSONSchema(schema) }, signal, 175000);
+    return { value: JSON.parse(result.content), tokens: result.tokens };
   }
 
   async next(messages: Message[], issue: number, signal: AbortSignal, draft?: DraftOptions): Promise<ModelTurn> {

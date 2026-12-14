@@ -50,6 +50,7 @@ export async function analyzeReport(report: Report, model: Model | undefined, si
   let fallback = false;
   emit({ kind: 'system', title: 'Report checked', detail: 'Checked for a version, steps, observed behavior and expected result.' });
   if (report.live) {
+    emit({ kind: 'system', title: 'Analyzing report', detail: 'Preparing a brief using only the submitted text.' });
     const start = performance.now();
     try {
       if (!model?.structured) throw new Error('Model unavailable');
