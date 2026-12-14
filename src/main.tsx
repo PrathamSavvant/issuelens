@@ -15,6 +15,10 @@ import {
   FileText,
   GitBranch,
   GitMerge,
+  Link2,
+  Download,
+  History,
+  X,
   GitPullRequest,
   ListFilter,
   LoaderCircle,
@@ -25,8 +29,10 @@ import {
   Square,
   Tag,
 } from 'lucide-react';
+import { githubTarget } from '../server/github-target.ts';
+import { downloadReport } from './report.ts';
 import { Explore } from './Explore.tsx';
-import type { DeveloperBrief, Exchange, Report, Mode, Run, Timeline } from '../server/contracts.ts';
+import type { DeveloperBrief, Exchange, Report, Mode, RecentRun, Run, Timeline } from '../server/contracts.ts';
 import { sampleReports } from '../server/sample-reports.ts';
 import './styles.css';
 
@@ -110,7 +116,7 @@ function TraceItem({ item }: { item: Timeline }) {
 function BriefPanel({ brief, questions, run }: {
   brief: DeveloperBrief; questions: boolean; run: Run;
 }) {
-  const heading = run.mode === 'replay' ? 'Sample brief' : run.report && (!run.report.live || run.analysisFallback) ? 'Local brief' : 'AI developer brief';
+  const heading = run.mode === 'replay' ? 'Sample brief' : run.localChecks || (run.report && (!run.report.live || run.analysisFallback)) ? 'Local brief' : 'AI developer brief';
   const [copyState, setCopyState] = useState('Copy brief');
   const title = questions ? 'Questions for the reporter' : 'Reproduction plan';
   const priority = brief.priority === 'Unknown' ? 'Unclear' : brief.priority;
@@ -158,6 +164,10 @@ function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [selected, setSelected] = useState(101);
   const [githubIssue, setGitHubIssue] = useState('');
+  const [githubAI, setGitHubAI] = useState(false);
+  const [recent, setRecent] = useState<RecentRun[]>([]);
+  const [filter, setFilter] = useState('');
+  const historyDialog = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<Mode>('replay');
   const [draft, setDraft] = useState<Report>({ title: '', body: '', live: false });
   const custom = mode === 'custom';
@@ -173,8 +183,14 @@ function App() {
   const streamId = running ? run?.id : undefined;
   const selection = config?.cases.find((item) => item.issue === selected);
   const proposal = run?.proposal;
-  const requestedIssue = custom ? 0 : mode === 'github' ? Number(githubIssue) : selected;
-  const activeRepo = mode === 'github' ? config?.githubRepo : 'sample/storefront';
+  const target = githubTarget(githubIssue, config?.githubRepo);
+  const requestedIssue = custom ? 0 : mode === 'github' ? run?.issue ?? target?.issue ?? 0 : selected;
+  const activeRepo = mode === 'github' ? run?.repository ?? target?.repository ?? config?.githubRepo : 'sample/storefront';
+  const checksOnly = mode === 'github' && (run?.localChecks ?? !githubAI);
+  const canWrite = !!(config?.githubWrites && run?.writable && config.githubRepo &&
+    run.repository?.toLowerCase() === config.githubRepo.toLowerCase());
+  const matches = recent.filter(item => [item.title, item.repository, '#' + item.issue, item.mode, statusNames[item.status]]
+    .join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
   const sourceIssue = proposal?.evidence.find(source => 'state' in source && source.number === requestedIssue);
   const report = custom ? draft.body : mode === 'github'
     ? (sourceIssue && 'body' in sourceIssue ? sourceIssue.body : undefined)
@@ -195,6 +211,7 @@ function App() {
         const settings = await api<Config>('/api/config');
         if (!mounted) return;
         setConfig(settings);
+        setGitHubAI(settings.liveAI);
         const previousKey = 'issue-investigator:last-run';
         const saved = localStorage.getItem(runKey) ?? localStorage.getItem(previousKey);
         if (saved) localStorage.setItem(runKey, saved);
@@ -203,11 +220,7 @@ function App() {
           try {
             const previous = await api<Run>(`/api/runs/${saved}`);
             if (!mounted) return;
-            setRun(previous);
-            setMode(previous.mode);
-            if (previous.report) setDraft(previous.report);
-            else if (previous.mode === 'github') setGitHubIssue(String(previous.issue));
-            else setSelected(previous.issue);
+            restore(previous);
           } catch {
             localStorage.removeItem(runKey);
           }
@@ -248,6 +261,42 @@ function App() {
     if (trace && followTrace.current && run?.events.length) trace.scrollTop = trace.scrollHeight;
   }, [run?.id, run?.events.length]);
 
+  function restore(previous: Run) {
+    setRun(previous);
+    setMode(previous.mode);
+    setQueueExpanded(false);
+    setCopied(false);
+    setError('');
+    followTrace.current = true;
+    if (previous.report) setDraft(previous.report);
+    else if (previous.mode === 'github') {
+      setGitHubIssue(previous.repository ? 'https://github.com/' + previous.repository + '/issues/' + previous.issue : String(previous.issue));
+      setGitHubAI(!previous.localChecks);
+    } else setSelected(previous.issue);
+  }
+
+  async function showHistory() {
+    setRequesting(true);
+    try {
+      setRecent(await api<RecentRun[]>('/api/runs'));
+      setFilter('');
+      historyDialog.current?.showModal();
+    } catch (failure) { setError((failure as Error).message); }
+    finally { setRequesting(false); }
+  }
+
+  async function reopen(id: string) {
+    historyDialog.current?.close();
+    setRequesting(true);
+    try {
+      const saved = await api<Run>('/api/runs/' + id);
+      restore(saved);
+      localStorage.setItem(runKey, saved.id);
+      window.scrollTo(0, 0);
+    } catch { setError('This investigation is no longer available in this session.'); }
+    finally { setRequesting(false); }
+  }
+
   function select(next: number) {
     if (running || requesting) return;
     setQueueExpanded(false);
@@ -287,7 +336,8 @@ function App() {
   const start = () => {
     followTrace.current = true;
     setCopied(false);
-    return execute(() => api<Run>('/api/runs', 'POST', custom ? { mode, report: draft } : { issue: requestedIssue, mode }));
+    return execute(() => api<Run>('/api/runs', 'POST', custom ? { mode, report: draft } :
+      mode === 'github' ? { mode, ...target, localChecks: !githubAI } : { issue: requestedIssue, mode }));
   };
   function editReport() {
     setRun(null);
@@ -321,12 +371,31 @@ function App() {
             {custom ? <span>Standalone report</span> : activeRepo ? <span>{activeRepo.split('/')[0]} <em>/</em> <b>{activeRepo.split('/')[1]}</b></span> : <span>GitHub workspace</span>}
           </div>
           <span className="top-spacer" />
+          <button className="history-launch" disabled={!config || requesting || running} onClick={() => void showHistory()} aria-label="History" title="Recent investigations">
+            <History size={16} /><span>History</span>
+          </button>
           <span className={`mode-badge ${mode !== 'replay' ? 'mode-live' : ''}`}>
             <i />
-            {custom ? draft.live ? 'Live AI · report' : 'Local checks' : modeNames[mode]}
+            {custom ? draft.live ? 'Live AI · report' : 'Local checks' : checksOnly ? 'GitHub · local' : modeNames[mode]}
           </span>
         </div>
       </header>
+
+      <dialog className="recent" ref={historyDialog} aria-labelledby="recent-title">
+        <header><h2 id="recent-title">Recent investigations</h2>
+          <button className="icon-button" aria-label="Close history" onClick={() => historyDialog.current?.close()}><X size={18} /></button>
+        </header>
+        <p>Up to 20 runs from this browser session in the last 7 days.</p>
+        <input aria-label="Search history" type="search" placeholder="Search by title, repository or issue number" value={filter} onChange={e => setFilter(e.target.value)} />
+        <div className="recent-list">
+          {matches.map(item => <button key={item.id} onClick={() => void reopen(item.id)} aria-current={run?.id === item.id}>
+            <span><small>{item.mode === 'github' ? item.repository || 'GitHub' : modeNames[item.mode]} {item.issue ? '#' + item.issue : ''}</small>
+              <strong>{item.title}</strong><small>{statusNames[item.status]} · {new Date(item.updatedAt).toLocaleString()}</small></span>
+            <ChevronRight size={16} />
+          </button>)}
+          {!matches.length && <p>{recent.length ? 'No matching investigations.' : 'Start an investigation to see it here.'}</p>}
+        </div>
+      </dialog>
 
       <main className="page">
         {error && (
@@ -355,6 +424,10 @@ function App() {
               <button className="custom-launch" aria-pressed={custom} disabled={running || requesting}
                 onClick={() => { changeMode('custom'); if (custom && run) { editReport(); setDraft({ title: '', body: '', live: false }); } }}>
                 <Plus size={16} />{custom && run ? 'New report' : 'Custom issue'}
+              </button>
+              <button className="custom-launch github-launch" aria-pressed={mode === 'github'} disabled={!config || running || requesting}
+                onClick={() => { changeMode('github'); if (mode === 'github') editReport(); setGitHubIssue(''); setGitHubAI(!!config?.liveAI); }}>
+                <Link2 size={16} />{mode === 'github' && run ? 'Another GitHub link' : 'GitHub issue'}
               </button>
               <div className="case-list">
                 {config?.cases.map((item) => (
@@ -387,8 +460,8 @@ function App() {
                   <option value="sample_ai" disabled={!config?.liveAI}>
                     Live AI · sample records
                   </option>
-                  <option value="github" disabled={!config?.liveAI || !config.githubRepo}>
-                    Live AI · GitHub
+                  <option value="github">
+                    GitHub issue
                   </option>
                 </select>
                 <p className="side-note">
@@ -396,23 +469,23 @@ function App() {
                     ? 'Sample issues with a repeatable tool sequence.'
                     : mode === 'sample_ai'
                       ? 'The model chooses tools against sample data.'
-                      : `Reads issues from ${config?.githubRepo}.`}
+                      : config?.githubRepo ? `Limited to ${config.githubRepo}.` : 'Paste a public GitHub issue link.'}
                 </p>
               </div>
             </div>
           </aside>
 
           <div className="main-column">
-            <section className={custom && !run ? 'case-header entry-header' : 'case-header'}>
+            <section className={(custom && !run) || mode === 'github' ? 'case-header entry-header' : 'case-header'}>
               <div className="graph-art" aria-hidden="true" />
               <div className="case-detail">
                 <div className="issue-kicker">
                   <CircleDot size={14} />
-                  <span>{custom ? 'Custom issue' : mode === 'github' ? 'GitHub issue' : `Issue #${selected}`}</span>
+                  <span>{custom ? 'Custom issue' : mode === 'github' ? requestedIssue > 0 ? 'GitHub issue #' + requestedIssue : 'GitHub issue' : `Issue #${selected}`}</span>
                   {samples && selection && <span className="issue-category">{selection.area}</span>}
                 </div>
                 <h1>
-                  {custom ? run ? draft.title.trim() || 'Custom report' : 'Analyze a bug report' : mode === 'github' ? 'Investigate a repository issue' : (selection?.title ?? 'Loading issue…')}
+                  {custom ? run ? draft.title.trim() || 'Custom report' : 'Analyze a bug report' : mode === 'github' ? (sourceIssue?.title || (run ? 'Issue #' + run.issue : 'Investigate a GitHub issue')) : (selection?.title ?? 'Loading issue…')}
                 </h1>
                 {custom ? run ? <p>{run.analysisFallback ? 'AI unavailable. Showing local checks.' : draft.live ? 'AI analysis of the pasted report.' : 'Local checks only.'} No GitHub changes.</p> : (
                   <div className="report-form">
@@ -429,22 +502,24 @@ function App() {
                       Reports are saved on this server. Remove secrets before submitting.</p>
                   </div>
                 ) : mode === 'github' ? (
-                  <label className="issue-entry">
-                    Issue number
-                    <input
-                      value={githubIssue}
-                      onChange={(event) => {
-                        setGitHubIssue(event.target.value);
-                        setRun(null);
-                        setError('');
-                        setCopied(false);
-                        localStorage.removeItem(runKey);
-                      }}
-                      inputMode="numeric"
-                      placeholder="e.g. 12"
-                      disabled={running || requesting}
-                    />
-                  </label>
+                  <div className="report-form github-form">
+                    <label>{config?.githubRepo ? 'Issue number or link for ' + config.githubRepo : 'Public GitHub issue URL'}
+                      <input value={githubIssue} autoComplete="off" spellCheck={false}
+                        onChange={event => { setGitHubIssue(event.target.value); editReport(); }}
+                        onKeyDown={event => { if (event.key === 'Enter' && target && !running && !requesting && (!githubAI || config?.liveAI)) void start(); }}
+                        placeholder={config?.githubRepo ? 'e.g. 12' : 'https://github.com/owner/repo/issues/123'}
+                        maxLength={600} disabled={running || requesting} />
+                    </label>
+                    {githubIssue.trim() && !target && <p role="alert" className="invalid-link">{config?.githubRepo
+                      ? 'Use an issue number or a link from ' + config.githubRepo + '.' : 'Use a github.com link ending in /issues/123.'}</p>}
+                    {!config?.githubRepo && !githubIssue && <button className="example-link" disabled={requesting}
+                      onClick={() => setGitHubIssue('https://github.com/react/react/issues/24502')}>Try React #24502 <ChevronRight size={13}/></button>}
+                    <label className="live-choice"><input type="checkbox" checked={githubAI} disabled={running || requesting || (!config?.liveAI && !githubAI)}
+                      onChange={event => { setGitHubAI(event.target.checked); editReport(); }} /> Use live AI</label>
+                    <p className="side-note">{githubAI ? 'The configured model can search related issues, PRs and release tags.' :
+                      'Local checks read this issue only.'} {!config?.liveAI && 'Connect Ollama or OpenAI for AI investigation. '}
+                      {githubAI && (run ? canWrite : config?.githubWrites) ? 'Labels require approval.' : 'Read-only access.'}</p>
+                  </div>
                 ) : (
                   <p>{selection?.description}</p>
                 )}
@@ -462,7 +537,7 @@ function App() {
                 ) : (
                   <button
                     className="button primary"
-                    disabled={!config || requesting || (custom ? draft.body.trim().length < 8 || (draft.live && !config.liveAI) : !Number.isSafeInteger(requestedIssue) || requestedIssue < 1)}
+                    disabled={!config || requesting || (custom ? draft.body.trim().length < 8 || (draft.live && !config.liveAI) : mode === 'github' ? !target || (githubAI && !config.liveAI) : !Number.isSafeInteger(requestedIssue) || requestedIssue < 1 || (mode === 'sample_ai' && !config.liveAI))}
                     onClick={() => void start()}
                   >
                     {requesting ? (
@@ -475,10 +550,15 @@ function App() {
                     {custom ? run ? 'Analyze again' : 'Analyze report' : run ? 'Investigate again' : 'Investigate'}
                   </button>
                 )}
+                {run?.proposal && <button className="button secondary" onClick={() => downloadReport(run)}><Download size={15} />Export report</button>}
                 {custom && run && !running && <button className="button secondary" disabled={requesting} onClick={editReport}>Edit report</button>}
               </div>
             </section>
 
+            {run?.status === 'failed' && <div className="run-error" role="alert"><CircleAlert size={16} />
+              <span>{run.events.at(-1)?.detail}</span>
+              {mode === 'github' && githubAI && <button className="button secondary" onClick={() => { setGitHubAI(false); editReport(); }}>Switch to local checks</button>}
+            </div>}
             {(!custom || run) && <Explore key={run?.id} run={run} send={question => api<Exchange[]>(`/api/runs/${run!.id}/chat`, 'POST', { question })}>
             <div className={`inspection-grid ${run ? 'has-run' : ''}`}>
               <div className="investigation-column">
@@ -494,7 +574,7 @@ function App() {
                     <h2>Investigation trace</h2>
                     <span className={`status ${run?.status ?? 'idle'}`} role="status">
                       <i />
-                      {run ? statusNames[run.status] : 'Ready'}
+                      {run?.mode === 'github' && run.status === 'review' && !canWrite ? 'Review ready' : run ? statusNames[run.status] : 'Ready'}
                     </span>
                   </div>
                   {run && <div className="trace-metrics">
@@ -506,7 +586,7 @@ function App() {
                       <Activity size={14} />
                       <strong>{formatDuration(lastTime)}</strong> elapsed
                     </span>
-                    {run.mode !== 'replay' && (!custom || draft.live) && (
+                    {run.mode !== 'replay' && !checksOnly && (!custom || draft.live) && (
                       <span>
                         <Radar size={14} />
                         <strong>{tokens}</strong> tokens
@@ -527,9 +607,14 @@ function App() {
                     ) : (
                       <ol className="workflow-preview" aria-label="Investigation workflow">
                         <li><span><CircleDot size={16} /></span><div><strong>Read the issue</strong><p>Identify the symptom and reported version.</p></div></li>
+                        {checksOnly ? <>
+                          <li><span><ClipboardList size={16} /></span><div><strong>Check the report</strong><p>Look for a version, reproduction steps and the actual and expected results.</p></div></li>
+                          <li><span><FileText size={16} /></span><div><strong>Prepare a reply</strong><p>Review missing details or manual checks. Download the report for a teammate.</p></div></li>
+                        </> : <>
                         <li><span><GitMerge size={16} /></span><div><strong>Trace related changes</strong><p>Look for earlier issues, pull requests, and release evidence.</p></div></li>
                         <li><span><ClipboardList size={16} /></span><div><strong>Prepare a developer brief</strong><p>Estimate priority and suggest checks or follow-up questions.</p></div></li>
                         <li><span><Tag size={16} /></span><div><strong>Recommend a label</strong><p>Review the evidence and draft reply before approving a label.</p></div></li>
+                        </>}
                       </ol>
                     )}
                   </div>
@@ -547,7 +632,7 @@ function App() {
                   <div className="review-body">
                     <span className={`verdict ${proposal.verdict}`}>
                       <Tag size={14} />
-                      {custom && proposal.verdict === 'new_issue' ? 'Ready to verify' : verdictNames[proposal.verdict]}
+                      {(custom || checksOnly) && proposal.verdict === 'new_issue' ? 'Ready to verify' : verdictNames[proposal.verdict]}
                     </span>
                     <p className="summary">{proposal.summary}</p>
                     <div className="evidence-list">
@@ -611,7 +696,7 @@ function App() {
                         <div className="decision-buttons">
                           <button
                             className="button primary"
-                            disabled={requesting || (run.mode === 'github' && !config?.githubWrites)}
+                            disabled={requesting || (run.mode === 'github' && !canWrite)}
                             onClick={() => void decide('approve')}
                           >
                             <Check size={16} />
@@ -625,7 +710,7 @@ function App() {
                             Reject
                           </button>
                         </div>
-                        {run.mode === 'github' && !config?.githubWrites && (
+                        {run.mode === 'github' && !canWrite && (
                           <p className="side-note">GitHub label writes are disabled.</p>
                         )}
                       </div>
@@ -649,7 +734,7 @@ function App() {
                   </div>
                 ) : (
                   <div className="issue-report">
-                    {report ? <blockquote>{report}</blockquote> : <p>{mode === 'github' ? 'Enter an issue number to investigate a report in this repository.' : 'Loading the issue report…'}</p>}
+                    {report ? <blockquote>{report}</blockquote> : <p>{mode === 'github' ? 'Choose a GitHub issue to load its report and inspect the evidence.' : 'Loading the issue report…'}</p>}
                     {mode === 'github' && activeRepo && Number.isSafeInteger(requestedIssue) && requestedIssue > 0 &&
                       <a href={`https://github.com/${activeRepo}/issues/${requestedIssue}`} target="_blank" rel="noreferrer">View issue on GitHub <ArrowUpRight size={13}/></a>}
                   </div>

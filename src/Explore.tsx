@@ -104,7 +104,7 @@ function Results({ run, children, send }: {
   const [error, setError] = useState('');
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
-  const live = run.mode === 'custom' ? run.report?.live : run.mode !== 'replay';
+  const live = run.localChecks ? false : run.mode === 'custom' ? run.report?.live : run.mode !== 'replay';
   const suggestions = ['Why this verdict?', run.proposal?.brief?.files.length ? 'Which files should I inspect?' : 'What should I check next?', 'What is the impact?'];
   useEffect(() => {
     if (view === 'chat' && log.current) log.current.scrollTop = log.current.scrollHeight;

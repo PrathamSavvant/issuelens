@@ -232,3 +232,39 @@ details[open] > summary > svg:last-child { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.history-launch, .example-link {
+  color: var(--subtle); font-size: 13px; background: transparent; border: 0;
+  display: inline-flex; align-items: center; gap: 7px; padding: 8px;
+}
+.history-launch:hover, .example-link { color: var(--ginger); }
+.example-link { padding: 6px 0 0; font-size: 12px; gap: 2px; }
+.example-link:hover { text-decoration: underline; }
+.github-launch.custom-launch { margin: -8px 0 8px; color: var(--subtle); background: #222526; border-color: #404443; }
+.github-launch.custom-launch:hover, .github-launch.custom-launch[aria-pressed=true] { color: var(--green); border-color: #54705b; background: #202c25; }
+.report-form.github-form { max-width: 535px; }
+.invalid-link, .run-error { font-size: 13px; color: var(--red); margin-top: 8px; }
+.run-error { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 13px; border: 1px solid #694039; background: #2d211f; border-radius: 9px; margin-top: 18px; }
+.run-error span { flex: 1 1 200px; overflow-wrap: anywhere; }
+.recent { color: var(--text); width: min(540px, 94vw); background: var(--surface); border: 1px solid #474a48; border-radius: 14px; padding: 20px; box-shadow: 0 16px 55px #0007; }
+.recent::backdrop { background: #090b0dc4; }
+.recent header, .recent-list button { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.recent h2 { font-size: 19px; letter-spacing: -.03em; }
+.recent p { margin: 6px 0 14px; font-size: 13px; color: var(--muted); }
+.recent input { width: 100%; font-size: 14px; padding: 10px 12px; border: 1px solid #424646; border-radius: 6px; background: var(--canvas); color: var(--text); }
+.recent-list { margin-top: 12px; max-height: 53dvh; overflow-y: auto; }
+.recent-list button { border: 0; border-bottom: 1px solid var(--line); text-align: left; padding: 12px; border-radius: 6px; width: 100%; color: var(--subtle); background: none; }
+.recent-list button:hover, .recent-list button[aria-current=true] { background: #2c302e; }
+.recent-list button:focus-visible { outline-offset: -2px; }
+.recent-list span { display: grid; gap: 4px; overflow-wrap: anywhere; min-width: 0; }
+.recent-list strong { font-size: 14px; font-weight: 580; }
+.recent-list small { color: var(--muted); font-size: 12px; }
+.recent-list small:first-child { color: var(--ginger); font-family: var(--mono); }
+@media (max-width: 520px) {
+  .history-launch span { display: none; }
+  .history-launch { padding: 6px; }
+  .top-inner { gap: 4px; }
+  .brand { gap: 5px; font-size: 16px; }
+  .mode-badge { padding: 4px; }
+  .recent { padding: 14px; }
+}
