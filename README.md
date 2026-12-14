@@ -14,6 +14,10 @@ IssueLens helps GitHub maintainers make that call. It finds related issues, chec
 
 You need **Node.js 24 or later** and npm. Demo replay works without a model, API keys, or GitHub access.
 
+**Windows quick start** — [Download the source ZIP](https://github.com/PrathamSavvant/issuelens/archive/refs/heads/main.zip), extract it and double-click `Start-IssueLens.cmd`. The first launch installs dependencies from the lockfile. The launcher builds the app, opens a local read-only demo and uses Qwen3 if already installed in Ollama. It can start Ollama locally. It never downloads a model or loads credentials from your project configuration. Leave the window open during the demo. Press Ctrl+C to stop.
+
+**Other platforms or a configured server** — Run the following commands.
+
 ```sh
 git clone https://github.com/PrathamSavvant/issuelens.git
 cd issuelens
@@ -44,6 +48,12 @@ Use **Copy brief** to hand off the suggested priority, manual checks, and up to 
 
 ![Interactive evidence graph for the CSV export issue with the release check selected](issuelens-graph.png)
 
+### Save and reopen a review
+
+Use **Export report** to download a Markdown file with the findings, suggested checks, evidence, draft reply and label status. The export excludes chat history and the raw report body. Review the findings for sensitive details before sharing.
+
+**History** shows up to 20 investigations from the last seven days in the current browser session. Search by title, issue number or repository to reopen a run with its chat. The Windows demo uses a separate local database and can pick another port if 4174 is busy.
+
 ### Analyze a pasted bug report
 
 Choose **Custom issue** in the issue queue. Paste 8–3,000 characters and optionally add a title. For example, try this report.
@@ -70,9 +80,19 @@ If both providers are configured, OpenAI takes precedence. Run one sample before
 
 ## Use a GitHub repository
 
-1. Configure a model and set `GITHUB_REPO=owner/repository` for one repository. Use a dedicated demo repository for a public walkthrough.
+### Try a public issue
+
+1. Choose **GitHub issue** in the issue queue. On mobile, open the queue first.
+2. Paste a public issue link, or select **Try React #24502** to load [a report about repeated effects](https://github.com/react/react/issues/24502). Pull request links are unsupported.
+3. Choose **Investigate**. Local checks read the issue and check for missing details. Enable **Use live AI** with a configured model to search related records and propose a label. Findings depend on the available evidence.
+
+This mode uses anonymous reads from GitHub, requires internet access and is subject to GitHub rate limits. No token or repository setting is required. If GitHub is unavailable, use **Custom issue** for pasted text or **Demo replay** for the offline release comparison.
+
+### Restrict access to one repository
+
+1. Use `npm start` with `GITHUB_REPO=owner/repository` set in the project configuration. Use a dedicated demo repository for a public walkthrough.
 2. For authenticated reads, set `GITHUB_TOKEN` to a fine-grained token scoped to that repository with read access to Issues, Pull requests, and Contents. Keep `ENABLE_GITHUB_WRITES=false` while testing.
-3. Restart the server, select **Live AI · GitHub**, enter an issue number, and click **Investigate**. A report with an exact version tag and an earlier issue linked to a merged fix makes a good first case.
+3. Restart the server, choose **GitHub issue** and enter an issue number or a link from that repository. Links to other repositories are rejected. For live AI, a report with an exact version tag and an earlier issue linked to a merged fix makes a good first case.
 
 > [!IMPORTANT]
 > Live mode sends issue and pull request text to the configured model. The app uses anonymous browser sessions. Anyone who can access a write-enabled instance can approve a proposed label. Restrict access before enabling writes or connecting private data.
@@ -87,13 +107,13 @@ Give the token **Issues: Read and write**, set `ENABLE_GITHUB_WRITES=true`, and 
 - `triage: needs information`
 - `triage: new issue`
 
-Approval applies the exact proposed label to the selected issue. The server rejects stale or repeated approvals. If the label is already present, it records success without adding it again. IssueLens never posts the reply, edits code, or closes an issue.
+Approval applies the exact proposed label to the selected issue. The server rejects stale or repeated approvals and checks that the run was created with writes enabled for the same repository. If the label is already present, it records success without adding it again. IssueLens never posts the reply, edits code, or closes an issue.
 
 </details>
 
 ## How it works
 
-Repository investigations follow the workflow below. Pasted reports use a separate analysis step without repository tools.
+AI repository investigations and demo replay follow the workflow below. GitHub local checks use only the selected issue. Pasted reports use a separate analysis step without repository tools.
 
 ```mermaid
 flowchart TD
