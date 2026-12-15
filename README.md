@@ -94,9 +94,18 @@ Copy [`.env.example`](.env.example) to `.env` in the project root. Choose one pr
 | Provider | Settings in `.env` |
 | --- | --- |
 | OpenAI | Set `OPENAI_API_KEY`. Use `OPENAI_MODEL` to override the default model. |
+| Groq | Set `GROQ_API_KEY` in the hosting service's environment settings. The default `GROQ_MODEL` is `openai/gpt-oss-120b`. Leave `OPENAI_API_KEY` unset. |
 | Ollama | Leave `OPENAI_API_KEY` empty. Set `OLLAMA_URL=http://127.0.0.1:11434` and `OLLAMA_MODEL=qwen3`. Start Ollama with the model installed. |
 
-If both providers are configured, OpenAI takes precedence. Run one sample before a live walkthrough to give a local model time to load.
+The server checks OpenAI, Groq and Ollama in that order. Run one sample before a walkthrough to check the provider or give a local model time to load.
+
+### Host the demo on Render
+
+Create a **Web Service** from this repository's `main` branch. Choose **Docker**, leave **Root Directory** empty and use the included Dockerfile. Set the Groq variables above in Render and set `ENABLE_GITHUB_WRITES=false`. Leave GitHub credentials unset. Never put a key in the repository or a frontend variable.
+
+Open the deployed URL in a private window, choose **Live AI · sample records**, select **#101** and click **Investigate**. Check the live trace for the earlier issue, linked pull request and release comparison. The expected result is **Possible regression** if the agent verifies PR #58 in `v2.6.0`. Replay uses scripted calls and cannot verify the hosted model.
+
+Public visitors share the server's model quota. Each investigation uses several calls. Groq can return a rate limit error even during one investigation. IssueLens retries once for a short provider-specified delay within the run deadline. Render's free filesystem is temporary, so saved reviews can disappear after a restart or idle shutdown.
 
 ## Use a GitHub repository
 
