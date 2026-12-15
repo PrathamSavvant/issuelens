@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
 import { demoBriefs } from './brief.ts';
 import { Resolution as DraftSchema, Review, ToolInput, toolDescriptions } from './contracts.ts';
@@ -63,15 +64,42 @@ const ModelResponse = z.object({
 export class OpenAIModel implements Model {
   private readonly token: string;
   private readonly model: string;
-  constructor(token: string, model: string) { this.token = token; this.model = model; }
+  private readonly provider: 'OpenAI' | 'Groq';
+  constructor(token: string, model: string, provider: 'OpenAI' | 'Groq' = 'OpenAI') {
+    this.token = token;
+    this.model = model;
+    this.provider = provider;
+  }
 
-  private async request(messages: Message[], tools: unknown[], signal: AbortSignal): Promise<ModelTurn> {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST', headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: this.model, messages, tools, tool_choice: 'required', parallel_tool_calls: false, max_completion_tokens: 1000 }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+  private async request(messages: Message[], tools: ReturnType<typeof functionTool>[], signal: AbortSignal): Promise<ModelTurn> {
+    const groq = this.provider === 'Groq';
+    const endpoint = groq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
+    const body = JSON.stringify({
+      model: this.model, messages, tool_choice: 'required', parallel_tool_calls: false, max_completion_tokens: 1000,
+      // Keep validation in the app for providers without OpenAI's strict function schemas.
+      tools: groq ? tools.map(({ type, function: { strict: _, ...fn } }) => ({ type, function: fn })) : tools,
+      ...(groq && this.model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
     });
-    if (!response.ok) throw new Error(`OpenAI request failed (${response.status}). Check the model, API key and account quota.`);
+    const send = () => fetch(endpoint, {
+      method: 'POST', headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
+      body, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+    });
+    let response = await send();
+    // A single investigation can exhaust the free tier's per-minute token allowance.
+    // Respect Retry-After, cancellation and the caller's overall time budget.
+    if (groq && response.status === 429) {
+      const seconds = Number(response.headers.get('retry-after') ?? 'NaN');
+      if (Number.isFinite(seconds) && seconds >= 0 && seconds <= 60) {
+        await response.body?.cancel();
+        await sleep(Math.ceil(seconds * 1000) + 250, undefined, { signal });
+        response = await send();
+      }
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (groq && response.status === 429) throw new Error('Groq rate limit reached (429). Wait before retrying or check your project quota.');
+      throw new Error(`${this.provider} request failed (${response.status}). Check the model, API key and account quota.`);
+    }
     const payload = ModelResponse.parse(await response.json());
     return { calls: payload.choices[0].message.tool_calls ?? [], tokens: payload.usage?.total_tokens ?? 0 };
   }

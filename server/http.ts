@@ -54,6 +54,7 @@ export function settings(env: NodeJS.ProcessEnv) {
   return {
     github, githubWrites: Boolean(github && env.GITHUB_TOKEN && env.ENABLE_GITHUB_WRITES === 'true'),
     model: env.OPENAI_API_KEY ? new OpenAIModel(env.OPENAI_API_KEY, env.OPENAI_MODEL || 'gpt-5.4-mini') :
+      env.GROQ_API_KEY?.trim() ? new OpenAIModel(env.GROQ_API_KEY.trim(), env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b', 'Groq') :
       env.OLLAMA_URL ? new OllamaModel(env.OLLAMA_URL, env.OLLAMA_MODEL || 'qwen3') : undefined,
   };
 }
@@ -196,7 +197,7 @@ export function createApp(options: Options) {
       }
       const live = report ? report.live : mode !== 'replay' && !localChecks;
       if (!report && mode !== 'github' && !cases.some(sample => sample.issue === issue)) throw new RequestError(404, 'Choose one of the sample issues.');
-      if (live && !options.model) throw new RequestError(503, 'Configure OpenAI or Ollama to enable live AI.');
+      if (live && !options.model) throw new RequestError(503, 'Configure OpenAI, Groq or Ollama to enable live AI.');
       if (active.size >= 6 || [...active.values()].some(run => run.owner === owner)) throw new RequestError(429, 'An investigation is already running or the server is busy.');
       const bucket = live || github ? 'live' : 'replay';
       const now = Date.now();
