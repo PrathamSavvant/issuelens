@@ -500,7 +500,7 @@ function App() {
                     <label className="live-choice"><input type="checkbox" checked={draft.live} disabled={!config?.liveAI || requesting}
                       onChange={event => setDraft({ ...draft, live: event.target.checked })} /> Use live AI</label>
                     <p className="side-note">{draft.live ? 'The report and follow-up questions go to the configured model. ' :
-                      'Local checks look for missing details. '}{!config?.liveAI && 'Configure Ollama or OpenAI to enable AI analysis. '}
+                      'Local checks look for missing details. '}{!config?.liveAI && 'Configure Groq, Ollama or OpenAI to enable AI analysis. '}
                       Reports are saved on this server. Remove secrets before submitting.</p>
                   </div>
                 ) : mode === 'github' ? (
@@ -519,7 +519,7 @@ function App() {
                     <label className="live-choice"><input type="checkbox" checked={githubAI} disabled={running || requesting || (!config?.liveAI && !githubAI)}
                       onChange={event => { setGitHubAI(event.target.checked); editReport(); }} /> Use live AI</label>
                     <p className="side-note">{githubAI ? 'The configured model can search related issues, PRs and release tags.' :
-                      'Local checks read this issue only.'} {!config?.liveAI && 'Connect Ollama or OpenAI for AI investigation. '}
+                      'Local checks read this issue only.'} {!config?.liveAI && 'Connect Groq, Ollama or OpenAI for AI investigation. '}
                       {githubAI && (run ? canWrite : config?.githubWrites) ? 'Labels require approval.' : 'Read-only access.'}</p>
                   </div>
                 ) : (
