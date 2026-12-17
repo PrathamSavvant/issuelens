@@ -29,7 +29,9 @@ import {
   Square,
   Tag,
 } from 'lucide-react';
-import { githubTarget } from '../server/github-target.ts';
+import { githubTarget, repositoryTarget } from '../server/github-target.ts';
+import type { IssueChoice } from '../server/github-target.ts';
+import { browseIssues, browserCopy } from './github.ts';
 import { downloadReport } from './report.ts';
 import { Dashboard, ActivityRail, Confidence } from './Insights.tsx';
 import { Explore } from './Explore.tsx';
@@ -38,7 +40,7 @@ import { sampleReports } from '../server/sample-reports.ts';
 import './styles.css';
 
 type Case = { issue: number; title: string; area: string; intent: string; description: string };
-type Config = { cases: Case[]; liveAI: boolean; githubRepo: string | null; githubWrites: boolean };
+type Config = { cases: Case[]; liveAI: boolean; githubRepo: string | null; githubWrites: boolean; browserReads: boolean };
 const modeNames: Record<Mode, string> = {
   custom: 'Custom issue',
   replay: 'Demo replay',
@@ -165,6 +167,8 @@ function App() {
   const [config, setConfig] = useState<Config | null>(null);
   const [selected, setSelected] = useState(101);
   const [githubIssue, setGitHubIssue] = useState('');
+  const [choices, setChoices] = useState<IssueChoice[] | null>(null);
+  const [lookupError, setLookupError] = useState('');
   const [githubAI, setGitHubAI] = useState(false);
   const [recent, setRecent] = useState<RecentRun[]>([]);
   const [filter, setFilter] = useState('');
@@ -185,8 +189,9 @@ function App() {
   const selection = config?.cases.find((item) => item.issue === selected);
   const proposal = run?.proposal;
   const target = githubTarget(githubIssue, config?.githubRepo);
+  const repoInput = mode === 'github' ? repositoryTarget(githubIssue, config?.githubRepo) : null;
   const requestedIssue = custom ? 0 : mode === 'github' ? run?.issue ?? target?.issue ?? 0 : selected;
-  const activeRepo = mode === 'github' ? run?.repository ?? target?.repository ?? config?.githubRepo : 'sample/storefront';
+  const activeRepo = mode === 'github' ? run?.repository ?? target?.repository ?? repoInput ?? config?.githubRepo : 'sample/storefront';
   const checksOnly = mode === 'github' && (run?.localChecks ?? !githubAI);
   const canWrite = !!(config?.githubWrites && run?.writable && config.githubRepo &&
     run.repository?.toLowerCase() === config.githubRepo.toLowerCase());
@@ -334,11 +339,36 @@ function App() {
     }
   }
 
+  function changeLink(value: string) {
+    setGitHubIssue(value);
+    setChoices(null);
+    setLookupError('');
+    editReport();
+  }
+
+  async function findIssues(repository: string) {
+    setRequesting(true);
+    setLookupError('');
+    setChoices(null);
+    try {
+      const fromServer = () => api<IssueChoice[]>('/api/github/issues', 'POST', { repository });
+      setChoices(await (config?.browserReads ? browseIssues(repository).catch(fromServer) : fromServer()));
+    } catch (failure) {
+      setLookupError((failure as Error).message);
+    } finally { setRequesting(false); }
+  }
+
   const start = () => {
+    if (repoInput) return findIssues(repoInput);
     followTrace.current = true;
     setCopied(false);
-    return execute(() => api<Run>('/api/runs', 'POST', custom ? { mode, report: draft } :
-      mode === 'github' ? { mode, ...target, localChecks: !githubAI } : { issue: requestedIssue, mode }));
+    return execute(async () => {
+      if (mode === 'github' && target) {
+        const browserIssue = config?.browserReads ? await browserCopy(target.repository, target.issue) : undefined;
+        return api<Run>('/api/runs', 'POST', { mode, ...target, browserIssue, localChecks: !githubAI });
+      }
+      return api<Run>('/api/runs', 'POST', custom ? { mode, report: draft } : { issue: requestedIssue, mode });
+    });
   };
   function editReport() {
     setRun(null);
@@ -428,7 +458,7 @@ function App() {
                 <Plus size={16} />{custom && run ? 'New report' : 'Custom issue'}
               </button>
               <button className="custom-launch github-launch" aria-pressed={mode === 'github'} disabled={!config || running || requesting}
-                onClick={() => { changeMode('github'); if (mode === 'github') editReport(); setGitHubIssue(''); setGitHubAI(!!config?.liveAI); }}>
+                onClick={() => { changeMode('github'); changeLink(''); setGitHubAI(!!config?.liveAI); }}>
                 <Link2 size={16} />{mode === 'github' && run ? 'Another GitHub link' : 'GitHub issue'}
               </button>
               <div className="case-list">
@@ -471,7 +501,7 @@ function App() {
                     ? 'Sample issues with a repeatable tool sequence.'
                     : mode === 'sample_ai'
                       ? 'The model chooses tools against sample data.'
-                      : config?.githubRepo ? `Limited to ${config.githubRepo}.` : 'Paste a public GitHub issue link.'}
+                      : config?.githubRepo ? `Limited to ${config.githubRepo}.` : 'Paste a public repository or issue link.'}
                 </p>
               </div>
             </div>
@@ -505,20 +535,28 @@ function App() {
                   </div>
                 ) : mode === 'github' ? (
                   <div className="report-form github-form">
-                    <label>{config?.githubRepo ? 'Issue number or link for ' + config.githubRepo : 'Public GitHub issue URL'}
+                    <label>{config?.githubRepo ? 'Issue number or link for ' + config.githubRepo : 'Public GitHub repository or issue URL'}
                       <input value={githubIssue} autoComplete="off" spellCheck={false}
-                        onChange={event => { setGitHubIssue(event.target.value); editReport(); }}
-                        onKeyDown={event => { if (event.key === 'Enter' && target && !running && !requesting && (!githubAI || config?.liveAI)) void start(); }}
-                        placeholder={config?.githubRepo ? 'e.g. 12' : 'https://github.com/owner/repo/issues/123'}
+                        onChange={event => changeLink(event.target.value)}
+                        onKeyDown={event => { if (event.key === 'Enter' && (target || repoInput) && !running && !requesting && (!githubAI || config?.liveAI)) void start(); }}
+                        placeholder={config?.githubRepo ? 'e.g. 12' : 'https://github.com/owner/repo'}
                         maxLength={600} disabled={running || requesting} />
                     </label>
-                    {githubIssue.trim() && !target && <p role="alert" className="invalid-link">{config?.githubRepo
-                      ? 'Use an issue number or a link from ' + config.githubRepo + '.' : 'Use a github.com link ending in /issues/123.'}</p>}
+                    {githubIssue.trim() && !target && !repoInput && <p role="alert" className="invalid-link">{config?.githubRepo
+                      ? 'Use an issue number or a link from ' + config.githubRepo + '.' : 'Use owner/repo, a repository URL or a link ending in /issues/123.'}</p>}
+                    {repoInput && lookupError && <p className="invalid-link" role="alert">{lookupError}</p>}
+                    {repoInput && choices && (choices.length ? <div className="issue-picker">
+                      <p role="status">Choose a recently updated issue</p>
+                      <div>{choices.map(item => <button key={item.number} disabled={requesting}
+                        onClick={() => changeLink('https://github.com/' + repoInput + '/issues/' + item.number)}>
+                        <span>#{item.number}</span><strong>{item.title}</strong><small>{item.state}</small>
+                      </button>)}</div>
+                    </div> : <p className="side-note" role="status">No issues found. Try a direct issue link or another repository.</p>)}
                     {!config?.githubRepo && !githubIssue && <button className="example-link" disabled={requesting}
-                      onClick={() => setGitHubIssue('https://github.com/react/react/issues/24502')}>Try React #24502 <ChevronRight size={13}/></button>}
+                      onClick={() => changeLink('https://github.com/react/react/issues/24502')}>Try React #24502 <ChevronRight size={13}/></button>}
                     <label className="live-choice"><input type="checkbox" checked={githubAI} disabled={running || requesting || (!config?.liveAI && !githubAI)}
                       onChange={event => { setGitHubAI(event.target.checked); editReport(); }} /> Use live AI</label>
-                    <p className="side-note">{githubAI ? 'The configured model can search related issues, PRs and release tags.' :
+                    <p className="side-note">{repoInput ? 'Choose an issue to investigate from this repository.' : githubAI ? 'The configured model can search related issues, PRs and release tags.' :
                       'Local checks read this issue only.'} {!config?.liveAI && 'Connect Groq, Ollama or OpenAI for AI investigation. '}
                       {githubAI && (run ? canWrite : config?.githubWrites) ? 'Labels require approval.' : 'Read-only access.'}</p>
                   </div>
@@ -539,7 +577,7 @@ function App() {
                 ) : (
                   <button
                     className="button primary"
-                    disabled={!config || requesting || (custom ? draft.body.trim().length < 8 || (draft.live && !config.liveAI) : mode === 'github' ? !target || (githubAI && !config.liveAI) : !Number.isSafeInteger(requestedIssue) || requestedIssue < 1 || (mode === 'sample_ai' && !config.liveAI))}
+                    disabled={!config || requesting || (custom ? draft.body.trim().length < 8 || (draft.live && !config.liveAI) : mode === 'github' ? (!target && !repoInput) || (githubAI && !config.liveAI) : !Number.isSafeInteger(requestedIssue) || requestedIssue < 1 || (mode === 'sample_ai' && !config.liveAI))}
                     onClick={() => void start()}
                   >
                     {requesting ? (
@@ -549,7 +587,7 @@ function App() {
                     ) : (
                       <Search size={16} />
                     )}
-                    {custom ? run ? 'Analyze again' : 'Analyze report' : run ? 'Investigate again' : 'Investigate'}
+                    {repoInput ? requesting ? 'Finding issues…' : 'Find issues' : custom ? run ? 'Analyze again' : 'Analyze report' : run ? 'Investigate again' : 'Investigate'}
                   </button>
                 )}
                 {run?.proposal && <button className="button secondary" onClick={() => downloadReport(run)}><Download size={15} />Export report</button>}
@@ -561,6 +599,7 @@ function App() {
               <span>{run.events.at(-1)?.detail}</span>
               {mode === 'github' && githubAI && <button className="button secondary" onClick={() => { setGitHubAI(false); editReport(); }}>Switch to local checks</button>}
             </div>}
+            {run?.browserSource && <p className="side-note">The browser loaded this public issue. The server could not independently verify the selected report.</p>}
             {run && <ActivityRail key={'stages-' + run.id} run={run} />}
             {(!custom || run) && <Explore key={run?.id} run={run} generate={async () => {
               if (!run) return;

@@ -243,6 +243,14 @@ details[open] > summary > svg:last-child { transform: rotate(90deg); }
 .github-launch.custom-launch { margin: -8px 0 8px; color: var(--subtle); background: #222526; border-color: #404443; }
 .github-launch.custom-launch:hover, .github-launch.custom-launch[aria-pressed=true] { color: var(--green); border-color: #54705b; background: #202c25; }
 .report-form.github-form { max-width: 535px; }
+.issue-picker { margin-top: 14px; }
+.issue-picker p { color: var(--subtle); margin-bottom: 8px; }
+.issue-picker > div { max-height: 222px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.issue-picker button { display: flex; gap: 10px; align-items: baseline; text-align: left; width: 100%; padding: 11px; background: var(--surface); color: var(--text); border: none; }
+.issue-picker button + button { border-top: 1px solid var(--line); }
+.issue-picker button:hover, .issue-picker button:focus-visible { background: #303a32; outline-offset: -3px; }
+.issue-picker strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; line-height: 1.4; }
+.issue-picker span { font: 12px var(--mono); color: var(--green); }
 .invalid-link, .run-error { font-size: 13px; color: var(--red); margin-top: 8px; }
 .run-error { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 13px; border: 1px solid #694039; background: #2d211f; border-radius: 9px; margin-top: 18px; }
 .run-error span { flex: 1 1 200px; overflow-wrap: anywhere; }

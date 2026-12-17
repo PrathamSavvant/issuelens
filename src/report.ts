@@ -28,6 +28,7 @@ export function markdownReport(run: Run) {
       ...p.brief.files.map(file => '- ' + plain(file.path) + ' (PR #' + file.pull + ')'));
   }
   lines.push('', '## Evidence', '');
+  if (run.browserSource) lines.push('- The browser supplied the selected issue. The server could not independently verify it.');
   if (run.report) lines.push('- Submitted report only');
   for (const record of p.evidence) {
     const name = ('number' in record ? ('files' in record ? 'PR ' : 'Issue ') + '#' + record.number + ' · ' : '') + plain(record.title);
