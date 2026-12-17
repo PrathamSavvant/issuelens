@@ -1,12 +1,13 @@
 import { once } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../server/http.ts';
+import { createApp, settings } from '../server/http.ts';
 import type { Options } from '../server/http.ts';
 import type { Run } from '../server/contracts.ts';
 import { GitHubRepository } from '../server/repository.ts';
 import { replayModel } from '../server/model.ts';
-import { githubTarget, validRepository } from '../server/github-target.ts';
+import { githubTarget, repositoryTarget, validRepository } from '../server/github-target.ts';
+import { browseIssues, browserCopy } from '../src/github.ts';
 import { markdownReport } from '../src/report.ts';
 import { createStore } from '../server/store.ts';
 
@@ -29,12 +30,101 @@ async function serve(settings: Partial<Options> = {}) {
     const stream = await request('/' + id + '/events');
     return JSON.parse((await stream.text()).trim().split('\n').at(-1)!.slice(6)) as Run;
   }
-  return { request, finish, close: app.close };
+  const list = (repository: string) => fetch(base + '/github/issues', {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ repository }),
+  });
+  return { request, finish, list, close: app.close };
 }
 
 const issue = { number: 103, title: 'Broken dashboard', body: 'The dashboard is broken.', state: 'open',
   labels: [], html_url: 'https://github.com/demo/review/issues/103' };
 const input = { mode: 'github', repository: 'demo/review', issue: 103 };
+
+test('repository picker handles repository, clone and issues URLs separately from individual issues', () => {
+  for (const value of ['demo/review', 'https://github.com/demo/review/', 'https://github.com/demo/review.git',
+    'https://github.com/demo/review/issues?q=open']) assert.equal(repositoryTarget(value), input.repository);
+  for (const value of [issue.html_url, 'demo/..', 'https://github.com/demo/review/pull/1', 'https://github.com.evil/demo/review',
+    'https://user@github.com/demo/review', 'demo/review/issues/1', 'demo/evil%2Frepo'])
+    assert.equal(repositoryTarget(value), null, value);
+  assert.equal(repositoryTarget('demo/review', 'other/project'), null);
+});
+
+const choice = { number: issue.number, title: issue.title, state: issue.state };
+const copy = { ...choice, body: issue.body };
+const items = [issue, { ...issue, pull_request: {} }, { ...issue, html_url: 'https://github.com/other/project/issues/103' }];
+
+test('browser reads omit credentials, match issue number and exclude PRs and unrelated records', async t => {
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(init.credentials, 'omit');
+    assert.equal(init.redirect, 'error');
+    assert.equal(new Headers(init.headers).has('authorization'), false);
+    assert.equal(new URL(url).origin, 'https://api.github.com');
+    return Response.json(url.includes('/search/issues') ? { items } : issue);
+  });
+  assert.deepEqual(await browseIssues(input.repository), [choice]);
+  assert.deepEqual(await browserCopy(input.repository, issue.number), copy);
+  assert.equal(await browserCopy(input.repository, 101), undefined);
+});
+
+test('public token checks visibility, works across repos and never enables writes or exposes credentials', async t => {
+  const opts = settings({ GITHUB_PUBLIC_TOKEN: 'public-test', GITHUB_TOKEN: 'pinned-test', ENABLE_GITHUB_WRITES: 'true' });
+  assert.equal(opts.githubWrites, false);
+  const api = await serve(opts);
+  t.after(api.close);
+  const real = globalThis.fetch;
+  const paths: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('http://127.0.0.1:')) return real(url, init);
+    assert.equal(init.method, 'GET');
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer public-test');
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path === '/repos/demo/private') return Response.json({ full_name: 'demo/private', private: true, visibility: 'private' });
+    if (path === '/repos/demo/review') return Response.json({ full_name: input.repository, private: false, visibility: 'public' });
+    if (path === '/search/issues') return Response.json({ items });
+    return Response.json(issue);
+  });
+  assert.deepEqual(await (await api.list(input.repository)).json(), [choice]);
+  const run = await api.finish(input);
+  assert.equal(run.status, 'complete');
+  assert.equal(run.writable, false);
+  assert.ok(!JSON.stringify(run).includes('public-test'));
+  assert.equal((await api.list('demo/private')).status, 404);
+  assert.equal((await api.finish({ ...input, repository: 'demo/private' })).status, 'failed');
+  assert.equal((await api.request('', { ...input, browserIssue: copy })).status, 400);
+  assert.deepEqual(paths, ['/repos/demo/review', '/search/issues', '/repos/demo/review',
+    '/repos/demo/review/issues/103', '/repos/demo/private', '/repos/demo/private']);
+});
+
+test('anonymous 403 and 429 use an attributed read-only browser copy, never override a verified issue or a 404', async t => {
+  const api = await serve({ model: replayModel });
+  t.after(api.close);
+  const real = globalThis.fetch;
+  let status = 403;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('http://127.0.0.1:')) return real(url, init);
+    return status === 200 ? Response.json(issue) : new Response(null, { status, headers: { 'retry-after': '90' } });
+  });
+  const data = { ...input, browserIssue: { ...copy, title: 'Browser title' } };
+  assert.equal((await api.request('', { ...data, issue: 42 })).status, 400);
+  assert.equal((await api.request('', { ...data, browserIssue: { ...copy, url: issue.html_url } })).status, 400);
+  const run = await api.finish(data);
+  assert.equal(run.browserSource, true);
+  assert.equal(run.status, 'review');
+  assert.equal(run.proposal?.evidence[0].title, 'Browser title');
+  assert.equal(run.proposal?.evidence[0].url, issue.html_url);
+  assert.match(markdownReport(run), /browser supplied/);
+  assert.equal((await api.request('/' + run.id + '/decision', { decision: 'approve', revision: run.proposal!.revision })).status, 403);
+  status = 429;
+  assert.match((await api.finish(input)).events.at(-1)!.detail, /2 min/);
+  assert.equal((await api.finish({ ...data, localChecks: true })).browserSource, true);
+  status = 404;
+  assert.equal((await api.finish(data)).status, 'failed');
+  status = 200;
+  const verified = await api.finish({ ...data, localChecks: true });
+  assert.equal(verified.browserSource, undefined);
+  assert.equal(verified.proposal?.evidence[0].title, issue.title);
+});
 
 test('GitHub links accept real issue paths and never target another host or pinned repository', () => {
   assert.deepEqual(githubTarget(issue.html_url + '?a=1#comment'), { repository: 'demo/review', issue: 103 });
@@ -88,6 +178,8 @@ test('a pinned GitHub investigation reuses the selected issue, validates the mod
   });
   const api = await serve({ github, model: replayModel });
   t.after(api.close);
+  assert.equal((await api.list('other/project')).status, 403);
+  assert.equal((await api.request('', { ...input, browserIssue: copy })).status, 400);
   assert.equal((await api.request('', { ...input, repository: 'other/project' })).status, 403);
   const run = await api.finish({ mode: 'github', issue: 103 });
   assert.equal(run.status, 'review');
