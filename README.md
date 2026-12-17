@@ -112,10 +112,12 @@ Public visitors share the server's model quota. Each investigation uses several 
 ### Try a public issue
 
 1. Choose **GitHub issue** in the issue queue. On mobile, open the queue first.
-2. Paste a public issue link, or select **Try React #24502** to load [a report about repeated effects](https://github.com/react/react/issues/24502). Pull request links are unsupported.
+2. Paste a repository like [pandas-dev/pandas](https://github.com/pandas-dev/pandas), select **Find issues** and pick a recent issue. You can also paste a direct [issue link](https://github.com/pandas-dev/pandas/issues/24734) or select **Try React #24502**. Pull requests are excluded.
 3. Choose **Investigate**. Local checks read the issue and check for missing details. Enable **Use live AI** with a configured model to search related records and propose a label. Findings depend on the available evidence.
 
-This mode uses anonymous reads from GitHub, requires internet access and is subject to GitHub rate limits. No token or repository setting is required. If GitHub is unavailable, use **Custom issue** for pasted text or **Demo replay** for the offline release comparison.
+Leave `GITHUB_REPO` and `GITHUB_TOKEN` unset to accept public links. By default the browser requests the public issue list and a copy of the selected report directly from GitHub without sending credentials. The server retrieves its own copy for the investigation. If GitHub blocks the server or is temporarily unreachable, IssueLens marks the browser copy as unverified in the trace, review and export. Related searches, pull requests and release checks still depend on server access. If both connections fail, try again later.
+
+For hosted deployments with shared API limits, optionally set `GITHUB_PUBLIC_TOKEN` in the host environment to a separate fine-grained token with **Public repositories (read-only)** and no additional permissions. Keep `ENABLE_GITHUB_WRITES=false`. This switches public reads to the server, which checks repository visibility before accessing issues. All visitors share the token's quota. Never expose a token in the frontend.
 
 ### Restrict access to one repository
 
