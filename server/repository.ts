@@ -1,4 +1,4 @@
-import { validRepository } from './github-target.ts';
+import { issueChoices, recentIssuesPath, validRepository } from './github-target.ts';
 import { z } from 'zod';
 import { IssueRecord, PullRecord, ComparisonRecord } from './contracts.ts';
 import type { Comparison, Issue, Pull } from './contracts.ts';
@@ -43,6 +43,8 @@ const RawIssue = z.object({
 });
 const RawPull = z.object({ number: z.number(), title: z.string(), body: z.string().nullable(), html_url: z.string(), merge_commit_sha: z.string().nullable(), merged_at: z.string().nullable() });
 
+export class GitHubUnavailable extends Error {}
+
 export class GitHubRepository implements Repository {
   readonly name: string;
   private readonly token: string;
@@ -67,11 +69,29 @@ export class GitHubRepository implements Repository {
     }).catch(error => {
       signal?.throwIfAborted();
       if (body) throw error;
-      throw new Error('Could not reach GitHub. Check the network and repository name, or paste the report as a custom issue.');
+      throw new GitHubUnavailable('Could not reach GitHub. Check the network and try again.');
     });
-    if (response.status === 403 || response.status === 429) throw new Error('GitHub denied access or reached its request limit. Check permissions or retry later.');
+    if (response.status === 403 || response.status === 429) {
+      const seconds = Number(response.headers.get('retry-after')) ||
+        (Number(response.headers.get('x-ratelimit-reset')) - Date.now() / 1000);
+      const wait = seconds > 0 ? 'Try again in ' + Math.ceil(seconds / 60) + ' min.' : 'Try again later.';
+      throw new GitHubUnavailable('GitHub denied access or reached its request limit. ' + wait);
+    }
+    if (response.status >= 500) throw new GitHubUnavailable('GitHub is temporarily unavailable. Try again later.');
     if (!response.ok) throw new Error(`GitHub request failed (${response.status}).`);
     return response.json();
+  }
+
+  async requirePublic(signal?: AbortSignal) {
+    // A misconfigured public token must never turn this service into a private repo reader.
+    const repo = await this.api(this.base, signal);
+    const metadata = z.object({ private: z.literal(false), visibility: z.literal('public'), full_name: z.string() }).safeParse(repo);
+    if (!metadata.success || metadata.data.full_name.toLowerCase() !== this.name.toLowerCase())
+      throw new Error('Choose a public GitHub repository.');
+  }
+
+  async recentIssues(signal?: AbortSignal) {
+    return issueChoices(this.name, await this.api(recentIssuesPath(this.name), signal));
   }
 
   private issueRecord(raw: z.infer<typeof RawIssue>) {

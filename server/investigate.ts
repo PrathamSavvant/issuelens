@@ -138,6 +138,8 @@ export async function investigate(options: {
         } catch (error) {
           signal.throwIfAborted();
           const reason = error instanceof Error ? error.message.replace(/\s+/g, ' ').slice(0, 220) : 'The step failed.';
+          // Stop requesting remote tools when GitHub has asked us to wait.
+          if (reason.includes('GitHub denied access or reached its request limit')) staleSearches = 2;
           emit({ kind: 'error', title: 'Step needs correction', detail: reason, ms: Math.round(performance.now() - toolStart) });
           reply({ error: reason, allowed_source_ids: [...evidence.keys()] });
         }

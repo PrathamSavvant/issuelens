@@ -20,7 +20,12 @@ export const Report = z.object({
 export type Report = z.infer<typeof Report>;
 export const NewRun = z.union([
   z.object({ mode: Mode.exclude(['custom', 'github']), issue: IssueNumber }).strict(),
-  z.object({ mode: z.literal('github'), issue: IssueNumber, repository: z.string().refine(validRepository).optional(), localChecks: z.boolean().optional() }).strict(),
+  z.object({
+    mode: z.literal('github'), issue: IssueNumber, repository: z.string().refine(validRepository).optional(),
+    localChecks: z.boolean().optional(),
+    browserIssue: z.object({ number: IssueNumber, title: z.string().min(1).max(180), body: z.string().max(2400),
+      state: z.enum(['open', 'closed']) }).strict().optional(),
+  }).strict(),
   z.object({ mode: z.literal('custom'), report: Report }).strict(),
 ]);
 export const Question = z.object({ question: z.string().trim().min(2).max(500) }).strict();
@@ -64,6 +69,7 @@ export type Timeline = { kind: 'system' | 'tool' | 'result' | 'model' | 'review'
 export type TestCase = { title: string; given: string; when: string; then: string; source: string };
 export type TestPlan = { engine: 'ai' | 'sample' | 'local'; cases: TestCase[] };
 export type Run = {
+  browserSource?: boolean;
   testPlan?: TestPlan;
   repository?: string; localChecks?: boolean; writable?: boolean;
   report?: Report; chat?: Exchange[]; analysisFallback?: boolean;

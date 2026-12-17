@@ -11,7 +11,9 @@ import { investigate, runTimeoutMs } from './investigate.ts';
 import { OllamaModel, OpenAIModel, replayModel } from './model.ts';
 import type { Model } from './model.ts';
 import type { Repository } from './repository.ts';
-import { GitHubRepository, sampleRepository } from './repository.ts';
+import { GitHubRepository, GitHubUnavailable, sampleRepository } from './repository.ts';
+import { validRepository } from './github-target.ts';
+import type { BrowserIssue } from './github-target.ts';
 import { generatePlan } from './test-plan.ts';
 import { createStore } from './store.ts';
 
@@ -45,6 +47,7 @@ function json(response: ServerResponse, status: number, value: unknown) {
 }
 
 export type Options = {
+  publicGitHubToken?: string;
   db: string; staticRoot?: string; model?: Model; github?: GitHubRepository; githubWrites?: boolean;
   middleware?: (request: IncomingMessage, response: ServerResponse, next: () => void) => void;
 };
@@ -52,6 +55,7 @@ export type Options = {
 export function settings(env: NodeJS.ProcessEnv) {
   const github = env.GITHUB_REPO ? new GitHubRepository(env.GITHUB_REPO, env.GITHUB_TOKEN ?? '') : undefined;
   return {
+    publicGitHubToken: github ? undefined : env.GITHUB_PUBLIC_TOKEN?.trim(),
     github, githubWrites: Boolean(github && env.GITHUB_TOKEN && env.ENABLE_GITHUB_WRITES === 'true'),
     model: env.OPENAI_API_KEY ? new OpenAIModel(env.OPENAI_API_KEY, env.OPENAI_MODEL || 'gpt-5.4-mini') :
       env.GROQ_API_KEY?.trim() ? new OpenAIModel(env.GROQ_API_KEY.trim(), env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b', 'Groq') :
@@ -65,10 +69,19 @@ export function createApp(options: Options) {
   const active = new Map<string, { owner: string; controller: AbortController }>();
   const starts: Record<'live' | 'replay', number[]> = { live: [], replay: [] };
   let questions: number[] = [];
+  let lookups: number[] = [];
   const staticRoot = resolve(options.staticRoot ?? 'dist');
   const sse = new Set<ServerResponse>();
 
-  function start(run: Run, owner: string, github?: GitHubRepository) {
+  function selectGitHub(name: string) {
+    if (!validRepository(name)) throw new RequestError(400, 'Choose a valid GitHub repository.');
+    if (options.github && options.github.name.toLowerCase() !== name.toLowerCase())
+      throw new RequestError(403, 'This server only accepts issues from its configured repository.');
+    // Never use a dedicated repository's credentials for an arbitrary visitor-supplied name.
+    return options.github ?? new GitHubRepository(name, options.publicGitHubToken || '');
+  }
+
+  function start(run: Run, owner: string, github?: GitHubRepository, browserIssue?: BrowserIssue) {
     const controller = new AbortController();
     active.set(run.id, { owner, controller });
     const replay = run.mode === 'replay';
@@ -84,7 +97,19 @@ export function createApp(options: Options) {
       if (github) {
         // Confirm access before waiting on a model. Reuse this exact snapshot throughout the run.
         emit({ kind: 'system', title: 'Connecting to GitHub', detail: github.name + '#' + run.issue });
-        const source: Issue = await github.issue(run.issue, signal);
+        let source: Issue;
+        try {
+          if (!options.github && options.publicGitHubToken) await github.requirePublic(signal);
+          source = await github.issue(run.issue, signal);
+        } catch (error) {
+          signal.throwIfAborted();
+          if (!(error instanceof GitHubUnavailable) || !browserIssue) throw error;
+          // Only anonymous read-only runs can use a browser copy. Never accept a URL or ID from it.
+          source = { ...browserIssue, id: 'issue:' + run.issue, labels: [],
+            url: 'https://github.com/' + github.name + '/issues/' + run.issue };
+          store.change(run.id, owner, ['running'], current => { current.browserSource = true; });
+          emit({ kind: 'system', title: 'Using browser copy', detail: 'GitHub was unavailable to the server. The selected issue was supplied by this browser and could not be independently verified.' });
+        }
         signal.throwIfAborted();
         emit({ kind: 'result', title: 'Issue loaded', detail: source.title });
         if (run.localChecks) {
@@ -151,7 +176,7 @@ export function createApp(options: Options) {
       const file = path === '/' ? join(staticRoot, 'index.html') : resolve(staticRoot, `.${decodeURIComponent(path)}`);
       if (!file.startsWith(`${staticRoot}${sep}`) || !existsSync(file) || !statSync(file).isFile()) throw new RequestError(404, 'File unavailable. Run npm run build first if you are setting up the app.');
       response.writeHead(200, { 'Content-Type': `${mime[extname(file)] ?? 'application/octet-stream'}; charset=utf-8`, 'Cache-Control': path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
-        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'" });
+        'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; frame-ancestors 'none'" });
       if (method === 'HEAD') { response.end(); return; }
       createReadStream(file).pipe(response);
       return;
@@ -167,7 +192,26 @@ export function createApp(options: Options) {
     }
 
     if (method === 'GET' && path === '/api/config') {
-      json(response, 200, { cases, liveAI: Boolean(options.model), githubRepo: options.github?.name ?? null, githubWrites: Boolean(options.githubWrites) });
+      json(response, 200, { cases, liveAI: Boolean(options.model), githubRepo: options.github?.name ?? null, githubWrites: Boolean(options.githubWrites),
+        browserReads: !options.github && !options.publicGitHubToken });
+      return;
+    }
+    if (method === 'POST' && path === '/api/github/issues') {
+      const data = await readJson(request);
+      if (!data || typeof data !== 'object' || !('repository' in data) || typeof data.repository !== 'string')
+        throw new RequestError(400, 'Choose a GitHub repository.');
+      const repo = selectGitHub(data.repository);
+      const now = Date.now();
+      lookups = lookups.filter(time => now - time < 60000);
+      if (lookups.length >= 20) throw new RequestError(429, 'Too many repository searches. Try again in a minute.');
+      lookups.push(now);
+      try {
+        if (!options.github && options.publicGitHubToken) await repo.requirePublic();
+        json(response, 200, await repo.recentIssues());
+      } catch (error) {
+        if (error instanceof GitHubUnavailable) throw new RequestError(503, error.message);
+        throw new RequestError(404, 'Could not list issues. Check the repository name and access, or use an issue link.');
+      }
       return;
     }
     if (method === 'GET' && path === '/api/analytics') {
@@ -189,11 +233,9 @@ export function createApp(options: Options) {
       if (parsed.data.mode === 'github') {
         const target = parsed.data.repository || options.github?.name;
         if (!target) throw new RequestError(400, 'Paste a full GitHub issue URL.');
-        if (options.github && options.github.name.toLowerCase() !== target.toLowerCase()) {
-          throw new RequestError(403, 'This server only accepts issues from its configured repository.');
-        }
-        // Arbitrary public URLs always use anonymous access, even with a token in the environment.
-        github = options.github ?? new GitHubRepository(target, '');
+        github = selectGitHub(target);
+        if (parsed.data.browserIssue && (options.github || options.publicGitHubToken || parsed.data.browserIssue.number !== issue))
+          throw new RequestError(400, 'Browser copies are only available for matching anonymous public issues.');
       }
       const live = report ? report.live : mode !== 'replay' && !localChecks;
       if (!report && mode !== 'github' && !cases.some(sample => sample.issue === issue)) throw new RequestError(404, 'Choose one of the sample issues.');
@@ -207,7 +249,7 @@ export function createApp(options: Options) {
       const run = store.create(owner, issue, mode, report, github ? {
         repository: github.name, localChecks, writable: !localChecks && github === options.github && !!options.githubWrites,
       } : undefined);
-      start(run, owner, github);
+      start(run, owner, github, parsed.data.mode === 'github' ? parsed.data.browserIssue : undefined);
       json(response, 202, store.get(run.id, owner));
       return;
     }
