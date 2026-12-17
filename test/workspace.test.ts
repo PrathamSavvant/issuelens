@@ -5,7 +5,7 @@ import { createApp, settings } from '../server/http.ts';
 import type { Options } from '../server/http.ts';
 import type { Run } from '../server/contracts.ts';
 import { GitHubRepository } from '../server/repository.ts';
-import { replayModel } from '../server/model.ts';
+import { GroqBadRequest, replayModel } from '../server/model.ts';
 import { githubTarget, repositoryTarget, validRepository } from '../server/github-target.ts';
 import { browseIssues, browserCopy } from '../src/github.ts';
 import { markdownReport } from '../src/report.ts';
@@ -52,6 +52,44 @@ test('repository picker handles repository, clone and issues URLs separately fro
 const choice = { number: issue.number, title: issue.title, state: issue.state };
 const copy = { ...choice, body: issue.body };
 const items = [issue, { ...issue, pull_request: {} }, { ...issue, html_url: 'https://github.com/other/project/issues/103' }];
+
+test('a rejected Groq turn retries once with retrieved evidence and keeps validation', async t => {
+  const github = new GitHubRepository(input.repository, '', async () => Response.json(issue));
+  let calls = 0;
+  const api = await serve({ github, model: { ...replayModel, async next(messages, _issue, _signal, draft) {
+    calls++;
+    if (calls === 2) throw new GroqBadRequest('Rejected');
+    if (calls === 3) {
+      assert.equal(draft?.finishOnly, true);
+      assert.deepEqual(draft?.sourceIds, ['issue:103']);
+      assert.equal(messages.length, 2);
+      assert.ok(messages[1].content?.includes(issue.title));
+    }
+    const name = calls === 1 ? 'read_issue' : 'submit_triage';
+    const args = calls === 1 ? { issue: 103 } : { verdict: 'needs_info', sources: ['issue:103'],
+      summary: 'The report lacks steps to reproduce.', comment: 'Which dashboard was affected?' };
+    return { calls: [{ id: String(calls), type: 'function', function: { name, arguments: JSON.stringify(args) } }], tokens: 1 };
+  } } });
+  t.after(api.close);
+  const run = await api.finish(input);
+  assert.equal(calls, 3);
+  assert.equal(run.status, 'review');
+  assert.ok(run.events.some(item => item.title === 'Evidence review passed'));
+});
+
+test('a failed AI review preserves the loaded issue as local checks with no label or write access', async t => {
+  const github = new GitHubRepository(input.repository, '', async () => Response.json(issue));
+  const api = await serve({ github, githubWrites: true, model: { ...replayModel, async next() { throw new Error('sensitive upstream error'); } } });
+  t.after(api.close);
+  const run = await api.finish(input);
+  assert.equal(run.status, 'complete');
+  assert.equal(run.analysisFallback, true);
+  assert.equal(run.localChecks, true);
+  assert.equal(run.proposal?.label, '');
+  assert.equal(run.writable, false);
+  assert.equal(run.proposal?.evidence[0].url, issue.html_url);
+  assert.ok(!JSON.stringify(run).includes('sensitive upstream error'));
+});
 
 test('browser reads omit credentials, match issue number and exclude PRs and unrelated records', async t => {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
