@@ -61,6 +61,8 @@ const ModelResponse = z.object({
   usage: z.object({ total_tokens: z.number() }).optional(),
 });
 
+export class GroqBadRequest extends Error {}
+
 export class OpenAIModel implements Model {
   private readonly token: string;
   private readonly model: string;
@@ -97,6 +99,7 @@ export class OpenAIModel implements Model {
     }
     if (!response.ok) {
       await response.body?.cancel();
+      if (groq && response.status === 400) throw new GroqBadRequest('Groq rejected the request (400).');
       if (groq && response.status === 429) throw new Error('Groq rate limit reached (429). Wait before retrying or check your project quota.');
       throw new Error(`${this.provider} request failed (${response.status}). Check the model, API key and account quota.`);
     }

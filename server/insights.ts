@@ -18,7 +18,8 @@ export function confidence(run: Run) {
     reasons.push(comparison.tag + (comparison.containsFix ? ' contains the merge commit for PR #' :
       ' does not contain the merge commit for PR #') + comparison.pull + '.');
   }
-  const limited = p.verdict === 'needs_info' || run.analysisFallback || !original;
+  if (run.browserSource) reasons.push('The selected issue came from the browser and could not be independently verified.');
+  const limited = p.verdict === 'needs_info' || run.analysisFallback || run.browserSource || !original;
   const linked = prior && 'state' in prior && comparison && 'containsFix' in comparison &&
     evidence.some(item => 'mergeSha' in item && item.number === comparison.pull &&
       (item.body.match(/#\d+\b/g)?.includes('#' + prior.number) || prior.body.match(/#\d+\b/g)?.includes('#' + item.number)));

@@ -94,6 +94,7 @@ export function createApp(options: Options) {
     async function processIssue() {
       if (run.report) return analyzeReport(run.report, options.model, signal, emit);
       let repository: Repository = sampleRepository;
+      let selected: Issue | undefined;
       if (github) {
         // Confirm access before waiting on a model. Reuse this exact snapshot throughout the run.
         emit({ kind: 'system', title: 'Connecting to GitHub', detail: github.name + '#' + run.issue });
@@ -112,6 +113,7 @@ export function createApp(options: Options) {
         }
         signal.throwIfAborted();
         emit({ kind: 'result', title: 'Issue loaded', detail: source.title });
+        selected = source;
         if (run.localChecks) {
           const result = await analyzeReport({ title: source.title, body: source.body, live: false }, undefined, signal, emit);
           return { ...result, proposal: { ...result.proposal, sources: [source.id], evidence: [source] } };
@@ -121,14 +123,26 @@ export function createApp(options: Options) {
           search: github.search.bind(github), release: github.release.bind(github), pull: github.pull.bind(github),
         };
       }
-      const proposal = await investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!, emit });
-      return { proposal, fallback: false };
+      try {
+        const proposal = await investigate({ issue: run.issue, repository, signal, replay, model: replay ? replayModel : options.model!, emit });
+        return { proposal, fallback: false };
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!selected) throw error;
+        emit({ kind: 'system', title: 'Using local checks', detail: 'AI could not complete a verified review. Checking only the loaded issue. No label will be proposed.' });
+        const result = await analyzeReport({ title: selected.title, body: selected.body, live: false }, undefined, signal, emit);
+        return { fallback: true, proposal: { ...result.proposal, sources: [selected.id], evidence: [selected] } };
+      }
     }
     const task = processIssue();
     void task.then(({ proposal, fallback }) => {
       store.change(run.id, owner, ['running'], current => {
         current.proposal = proposal;
-        if (run.report || run.localChecks) {
+        if (run.report || run.localChecks || fallback) {
+          if (github && fallback) {
+            current.localChecks = true;
+            current.writable = false;
+          }
           current.status = 'complete';
           current.analysisFallback = fallback;
           store.event(current, { kind: 'review', title: 'Report ready', detail: 'Review your brief or ask a follow-up. No GitHub action is available.' });
