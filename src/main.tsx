@@ -600,6 +600,7 @@ function App() {
               {mode === 'github' && githubAI && <button className="button secondary" onClick={() => { setGitHubAI(false); editReport(); }}>Switch to local checks</button>}
             </div>}
             {run?.browserSource && <p className="side-note">The browser loaded this public issue. The server could not independently verify the selected report.</p>}
+            {run?.mode === 'github' && run.analysisFallback && <p className="run-error" role="status">AI review was unavailable. Showing local checks on the loaded issue only.</p>}
             {run && <ActivityRail key={'stages-' + run.id} run={run} />}
             {(!custom || run) && <Explore key={run?.id} run={run} generate={async () => {
               if (!run) return;
